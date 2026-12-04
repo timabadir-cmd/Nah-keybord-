@@ -1,0 +1,482 @@
+package com.example.keyboard
+
+import com.example.prediction.PredictionRepository
+import com.example.prediction.WordPrediction
+import com.example.prediction.WordPredictionEngine
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+
+interface KeyboardTextTarget {
+  fun commitText(text: String)
+  fun replaceLastChar(newText: String)
+  fun replaceCurrentWord(prefixUtf16Length: Int, replacementWithSpace: String)
+  fun deleteBackward()
+  fun sendEnter()
+  fun onOpenSettings()
+  fun onSwitchSystemInputMethod()
+}
+
+interface PredictionStore {
+  fun predict(prefix: String, previousWord: String?, language: String, limit: Int = 6): List<WordPrediction>
+  fun learnWord(word: String, previousWord: String?, language: String, learnEnabled: Boolean)
+}
+
+class RepositoryPredictionStore(
+  private val repository: PredictionRepository,
+) : PredictionStore {
+  override fun predict(
+    prefix: String,
+    previousWord: String?,
+    language: String,
+    limit: Int,
+  ): List<WordPrediction> = repository.predict(prefix, previousWord, language, limit)
+
+  override fun learnWord(
+    word: String,
+    previousWord: String?,
+    language: String,
+    learnEnabled: Boolean,
+  ) {
+    repository.learnWord(word, previousWord, language, learnEnabled)
+  }
+}
+
+class EnginePredictionStore(
+  private val engine: WordPredictionEngine = WordPredictionEngine().apply { loadStarterDefaultsIfEmpty() },
+) : PredictionStore {
+  override fun predict(
+    prefix: String,
+    previousWord: String?,
+    language: String,
+    limit: Int,
+  ): List<WordPrediction> = engine.predict(prefix, previousWord, language, limit)
+
+  override fun learnWord(
+    word: String,
+    previousWord: String?,
+    language: String,
+    learnEnabled: Boolean,
+  ) {
+    if (learnEnabled) {
+      engine.recordUsageInMemory(word, previousWord, language)
+    }
+  }
+}
+
+data class KeyboardUiState(
+  val mode: KeyboardMode = KeyboardMode.AMHARIC,
+  val shifted: Boolean = false,
+  val activeFamily: FidelFamily? = null,
+  val activeGlyph: String? = null,
+  val longPressKey: KeyboardKey? = null,
+  val currentWord: String = "",
+  val previousWord: String? = null,
+  val predictions: List<WordPrediction> = emptyList(),
+) {
+  val rows: List<SplitKeyboardRow>
+    get() = when (mode) {
+      KeyboardMode.AMHARIC -> KeyboardLayouts.buildAmharicRows(shifted, activeFamily, mode)
+      KeyboardMode.ENGLISH -> KeyboardLayouts.buildEnglishRows(shifted, mode)
+      KeyboardMode.SYMBOLS_PRIMARY -> KeyboardLayouts.buildSymbolRows(secondary = false, currentMode = mode)
+      KeyboardMode.SYMBOLS_SECONDARY -> KeyboardLayouts.buildSymbolRows(secondary = true, currentMode = mode)
+    }
+
+  val activeOrders: List<String>
+    get() = activeFamily?.orders ?: emptyList()
+
+  val activeLanguageCode: String
+    get() = if (mode == KeyboardMode.ENGLISH) {
+      WordPredictionEngine.LANG_ENGLISH
+    } else {
+      WordPredictionEngine.LANG_AMHARIC
+    }
+}
+
+class KeyboardController(
+  private val target: KeyboardTextTarget,
+  private val predictionStore: PredictionStore = EnginePredictionStore(),
+) {
+  private val _uiState = MutableStateFlow(KeyboardUiState())
+  val uiState: StateFlow<KeyboardUiState> = _uiState.asStateFlow()
+
+  @Volatile
+  var learnWordsEnabled: Boolean = true
+
+  @Volatile
+  var wordPredictionsEnabled: Boolean = true
+
+  init {
+    refreshPredictions()
+  }
+
+  fun updatePredictionSettings(predictionsEnabled: Boolean, learnEnabled: Boolean) {
+    wordPredictionsEnabled = predictionsEnabled
+    learnWordsEnabled = learnEnabled
+    refreshPredictions()
+  }
+
+  fun refreshPredictions() {
+    _uiState.update { state ->
+      val updatedPredictions = if (wordPredictionsEnabled) {
+        predictionStore.predict(
+          prefix = state.currentWord,
+          previousWord = state.previousWord,
+          language = state.activeLanguageCode,
+          limit = 7,
+        )
+      } else {
+        emptyList()
+      }
+      state.copy(predictions = updatedPredictions)
+    }
+  }
+
+  fun onKeyPressed(key: KeyboardKey) {
+    dismissLongPress()
+    val current = _uiState.value
+
+    when (key.kind) {
+      KeyKind.CONSONANT -> {
+        val family = EthiopicPhoneticEngine.findFamily(key.familyId ?: return)
+        target.commitText(family.baseGlyph)
+        _uiState.update {
+          it.copy(
+            activeFamily = family,
+            activeGlyph = family.baseGlyph,
+            shifted = false,
+            currentWord = it.currentWord + family.baseGlyph,
+          )
+        }
+        refreshPredictions()
+      }
+
+      KeyKind.VOWEL_MODIFIER -> {
+        val slot = key.vowelSlot ?: return
+        val (outputGlyph, replaced) = EthiopicPhoneticEngine.resolveVowelOutput(
+          activeFamily = current.activeFamily,
+          currentGlyph = current.activeGlyph,
+          slot = slot,
+        )
+        if (replaced) {
+          target.replaceLastChar(outputGlyph)
+          _uiState.update { state ->
+            val updatedWord = if (state.currentWord.isNotEmpty()) {
+              val start = Character.offsetByCodePoints(state.currentWord, state.currentWord.length, -1)
+              state.currentWord.substring(0, start) + outputGlyph
+            } else {
+              outputGlyph
+            }
+            state.copy(
+              activeGlyph = outputGlyph,
+              currentWord = updatedWord,
+            )
+          }
+        } else {
+          target.commitText(outputGlyph)
+          _uiState.update {
+            it.copy(
+              activeFamily = EthiopicPhoneticEngine.defaultVowelFamily,
+              activeGlyph = outputGlyph,
+              currentWord = it.currentWord + outputGlyph,
+            )
+          }
+        }
+        refreshPredictions()
+      }
+
+      KeyKind.CHARACTER -> {
+        val label = key.primaryLabel
+        target.commitText(label)
+        val isWordChar = label.all { ch ->
+          ch.isLetter() || ch == '\'' || ch in '\u1200'..'\u135A'
+        }
+        if (isWordChar) {
+          _uiState.update {
+            it.copy(
+              activeFamily = null,
+              activeGlyph = null,
+              shifted = if (current.mode == KeyboardMode.ENGLISH && current.shifted) false else it.shifted,
+              currentWord = it.currentWord + label,
+            )
+          }
+        } else {
+          finalizeWordBoundary(resetPrevious = label in setOf(".", "?", "!", "።", "፧"))
+        }
+        refreshPredictions()
+      }
+
+      KeyKind.PUNCTUATION_BLUE -> {
+        target.commitText(key.primaryLabel)
+        val isSentenceEnd = key.primaryLabel in setOf(".", "?", "!", "።", "፧")
+        finalizeWordBoundary(resetPrevious = isSentenceEnd)
+        refreshPredictions()
+      }
+
+      KeyKind.SHIFT -> {
+        _uiState.update { it.copy(shifted = !it.shifted) }
+      }
+
+      KeyKind.BACKSPACE -> {
+        target.deleteBackward()
+        _uiState.update { state ->
+          val updatedWord = if (state.currentWord.isNotEmpty()) {
+            val start = Character.offsetByCodePoints(state.currentWord, state.currentWord.length, -1)
+            state.currentWord.substring(0, start)
+          } else {
+            ""
+          }
+          state.copy(
+            activeFamily = null,
+            activeGlyph = null,
+            currentWord = updatedWord,
+            previousWord = if (state.currentWord.isEmpty()) null else state.previousWord,
+          )
+        }
+        refreshPredictions()
+      }
+
+      KeyKind.SYMBOLS_TOGGLE -> {
+        val nextMode = when (current.mode) {
+          KeyboardMode.AMHARIC, KeyboardMode.ENGLISH -> KeyboardMode.SYMBOLS_PRIMARY
+          KeyboardMode.SYMBOLS_PRIMARY ->
+            if (key.id == "sym_page_toggle") KeyboardMode.SYMBOLS_SECONDARY else KeyboardMode.AMHARIC
+          KeyboardMode.SYMBOLS_SECONDARY ->
+            if (key.id == "sym_page_toggle") KeyboardMode.SYMBOLS_PRIMARY else KeyboardMode.AMHARIC
+        }
+        _uiState.update {
+          it.copy(
+            mode = nextMode,
+            shifted = false,
+            activeFamily = null,
+            activeGlyph = null,
+          )
+        }
+        refreshPredictions()
+      }
+
+      KeyKind.LANGUAGE_SWITCH -> {
+        toggleLanguage()
+      }
+
+      KeyKind.SPACE -> {
+        target.commitText(" ")
+        finalizeWordBoundary(resetPrevious = false)
+        refreshPredictions()
+      }
+
+      KeyKind.ENTER -> {
+        target.sendEnter()
+        finalizeWordBoundary(resetPrevious = true)
+        refreshPredictions()
+      }
+    }
+  }
+
+  fun onPredictionSelected(prediction: WordPrediction) {
+    val current = _uiState.value
+    val prefixLen = current.currentWord.length
+    target.replaceCurrentWord(prefixLen, "${prediction.word} ")
+    predictionStore.learnWord(
+      word = prediction.word,
+      previousWord = current.previousWord,
+      language = current.activeLanguageCode,
+      learnEnabled = learnWordsEnabled,
+    )
+    _uiState.update {
+      it.copy(
+        activeFamily = null,
+        activeGlyph = null,
+        longPressKey = null,
+        currentWord = "",
+        previousWord = prediction.word,
+        shifted = false,
+      )
+    }
+    refreshPredictions()
+  }
+
+  fun onOrderSelectedFromStrip(glyph: String) {
+    if (_uiState.value.activeFamily != null) {
+      target.replaceLastChar(glyph)
+      _uiState.update { state ->
+        val updatedWord = if (state.currentWord.isNotEmpty()) {
+          val start = Character.offsetByCodePoints(state.currentWord, state.currentWord.length, -1)
+          state.currentWord.substring(0, start) + glyph
+        } else {
+          glyph
+        }
+        state.copy(activeGlyph = glyph, currentWord = updatedWord)
+      }
+    } else {
+      target.commitText(glyph)
+      _uiState.update { it.copy(currentWord = it.currentWord + glyph) }
+    }
+    refreshPredictions()
+  }
+
+  fun onQuickPhraseSelected(phrase: String) {
+    target.commitText("$phrase ")
+    predictionStore.learnWord(
+      word = phrase,
+      previousWord = _uiState.value.previousWord,
+      language = _uiState.value.activeLanguageCode,
+      learnEnabled = learnWordsEnabled,
+    )
+    _uiState.update {
+      it.copy(
+        activeFamily = null,
+        activeGlyph = null,
+        currentWord = "",
+        previousWord = phrase,
+      )
+    }
+    refreshPredictions()
+  }
+
+  fun onLongPressKey(key: KeyboardKey) {
+    if (key.longPressOptions.isNotEmpty()) {
+      _uiState.update { it.copy(longPressKey = key) }
+    } else if (key.kind == KeyKind.LANGUAGE_SWITCH) {
+      target.onSwitchSystemInputMethod()
+    }
+  }
+
+  fun onLongPressOptionSelected(option: String) {
+    val pressedKey = _uiState.value.longPressKey
+    if (pressedKey?.kind == KeyKind.VOWEL_MODIFIER && _uiState.value.activeFamily != null) {
+      target.replaceLastChar(option)
+      _uiState.update { state ->
+        val updatedWord = if (state.currentWord.isNotEmpty()) {
+          val start = Character.offsetByCodePoints(state.currentWord, state.currentWord.length, -1)
+          state.currentWord.substring(0, start) + option
+        } else {
+          option
+        }
+        state.copy(activeGlyph = option, longPressKey = null, currentWord = updatedWord)
+      }
+    } else {
+      target.commitText(option)
+      val fam = EthiopicPhoneticEngine.findFamilyByGlyph(option)
+      val isPunct = pressedKey?.kind == KeyKind.PUNCTUATION_BLUE
+      if (isPunct) {
+        _uiState.update { it.copy(longPressKey = null) }
+        finalizeWordBoundary(resetPrevious = option in setOf(".", "?", "!", "።", "፧"))
+      } else {
+        _uiState.update {
+          it.copy(
+            activeFamily = fam,
+            activeGlyph = option,
+            longPressKey = null,
+            currentWord = it.currentWord + option,
+          )
+        }
+      }
+    }
+    refreshPredictions()
+  }
+
+  fun dismissLongPress() {
+    if (_uiState.value.longPressKey != null) {
+      _uiState.update { it.copy(longPressKey = null) }
+    }
+  }
+
+  fun toggleLanguage() {
+    _uiState.update { current ->
+      val next = when (current.mode) {
+        KeyboardMode.AMHARIC -> KeyboardMode.ENGLISH
+        KeyboardMode.ENGLISH -> KeyboardMode.AMHARIC
+        KeyboardMode.SYMBOLS_PRIMARY, KeyboardMode.SYMBOLS_SECONDARY -> KeyboardMode.AMHARIC
+      }
+      current.copy(
+        mode = next,
+        shifted = false,
+        activeFamily = null,
+        activeGlyph = null,
+        longPressKey = null,
+        currentWord = "",
+        previousWord = null,
+      )
+    }
+    refreshPredictions()
+  }
+
+  fun syncContextFromTextBeforeCursor(textBeforeCursor: String) {
+    val trimmedEnd = textBeforeCursor.trimEnd()
+    val endedWithWhitespace = textBeforeCursor.isNotEmpty() && textBeforeCursor.last().isWhitespace()
+
+    if (textBeforeCursor.isEmpty()) {
+      _uiState.update {
+        it.copy(currentWord = "", previousWord = null, activeFamily = null, activeGlyph = null)
+      }
+      refreshPredictions()
+      return
+    }
+
+    val tokens = trimmedEnd.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val curWord: String
+    val prevWord: String?
+
+    if (endedWithWhitespace) {
+      curWord = ""
+      prevWord = tokens.lastOrNull()
+    } else {
+      curWord = tokens.lastOrNull().orEmpty()
+      prevWord = if (tokens.size >= 2) tokens[tokens.size - 2] else null
+    }
+
+    _uiState.update {
+      it.copy(
+        currentWord = curWord,
+        previousWord = prevWord,
+        activeFamily = null,
+        activeGlyph = null,
+      )
+    }
+    refreshPredictions()
+  }
+
+  fun resetComposition() {
+    _uiState.update {
+      it.copy(
+        activeFamily = null,
+        activeGlyph = null,
+        longPressKey = null,
+        currentWord = "",
+        previousWord = null,
+      )
+    }
+    refreshPredictions()
+  }
+
+  fun openSettings() {
+    target.onOpenSettings()
+  }
+
+  private fun finalizeWordBoundary(resetPrevious: Boolean) {
+    val current = _uiState.value
+    val word = current.currentWord
+    if (word.isNotEmpty()) {
+      predictionStore.learnWord(
+        word = word,
+        previousWord = current.previousWord,
+        language = current.activeLanguageCode,
+        learnEnabled = learnWordsEnabled,
+      )
+    }
+    _uiState.update { state ->
+      state.copy(
+        activeFamily = null,
+        activeGlyph = null,
+        currentWord = "",
+        previousWord = when {
+          resetPrevious -> null
+          word.isNotEmpty() -> word
+          else -> state.previousWord
+        },
+      )
+    }
+  }
+}

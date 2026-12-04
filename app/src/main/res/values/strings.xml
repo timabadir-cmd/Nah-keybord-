@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Nuh Keyboard</string>
+    <string name="ime_service_name">ኑህ ኪቦርድ (Nuh Keyboard)</string>
+    <string name="ime_subtype_amharic">አማርኛ / ግዕዝ (Split Z-Fold)</string>
+    <string name="ime_subtype_english">English (QWERTY Split)</string>
+    <string name="enable_keyboard_action">Enable in Settings</string>
+    <string name="switch_keyboard_action">Select Keyboard</string>
+    <string name="status_enabled">System IME Enabled</string>
+    <string name="status_not_enabled">Not Enabled in System Settings</string>
+    <string name="status_active">Active Default Keyboard</string>
+    <string name="playground_placeholder">ይጻፉ… Type Amharic or English here to test split-screen &amp; phonetic orders</string>
+    <string name="clear_text_cd">Clear scratchpad text</string>
+    <string name="copy_text_cd">Copy text</string>
+    <string name="shift_cd">Shift</string>
+    <string name="backspace_cd">Backspace</string>
+    <string name="enter_cd">Enter</string>
+    <string name="space_cd">Space and language switch</string>
+    <string name="settings_cd">Keyboard settings</string>
+    <string name="split_toggle_cd">Toggle split-screen keyboard</string>
+    <string name="text_size_cd">Text size</string>
+</resources>

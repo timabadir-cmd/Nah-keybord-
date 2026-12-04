@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Left split keycap outline -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M24,36 L47,36 Q50,36 50,39 L50,69 Q50,72 47,72 L24,72 Q21,72 21,69 L21,39 Q21,36 24,36 Z" />
+    <!-- Right split keycap outline -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M61,36 L84,36 Q87,36 87,39 L87,69 Q87,72 84,72 L61,72 Q58,72 58,69 L58,39 Q58,36 61,36 Z" />
+    <!-- Left Fidel U glyph (ሀ) -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M30,47 L30,57 Q30,62 35.5,62 Q41,62 41,57 L41,47" />
+    <!-- Right keyboard return symbol -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3.2"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M78,48 L78,56 L67,56 M71,52 L67,56 L71,60" />
+</vector>

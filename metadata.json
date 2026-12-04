@@ -1,0 +1,6 @@
+{
+  "name": "Nuh Keyboard",
+  "description": "Split-screen Amharic and Ge'ez phonetic keyboard optimized for foldable and large-screen Android devices.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
