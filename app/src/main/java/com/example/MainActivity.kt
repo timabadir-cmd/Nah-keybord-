@@ -34,7 +34,13 @@ class MainActivity : ComponentActivity() {
     observeFoldablePosture()
 
     setContent {
-      NuhKeyboardTheme {
+      val prefs by viewModel.preferencesState.collectAsStateWithLifecycle()
+      NuhKeyboardTheme(
+        themeMode = prefs.themeMode,
+        customAccentArgb = prefs.customAccentArgb,
+        customKeyTintArgb = prefs.customKeyTintArgb,
+        customDarkBase = prefs.customDarkBase,
+      ) {
         val openSettings by viewModel.openSystemSettingsEvent.collectAsStateWithLifecycle()
         val openPicker by viewModel.openImePickerEvent.collectAsStateWithLifecycle()
 
@@ -64,6 +70,7 @@ class MainActivity : ComponentActivity() {
   override fun onResume() {
     super.onResume()
     viewModel.refreshImeStatus()
+    viewModel.syncClipboard()
   }
 
   private fun observeFoldablePosture() {

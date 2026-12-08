@@ -6,6 +6,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.theme.KeyboardThemeMode
 
 enum class SplitModePreference(val label: String) {
   AUTO("Auto (Fold / Unfold)"),
@@ -32,6 +33,16 @@ enum class TextSizePreset(
   EXTRA_LARGE("Extra Large", "XL", 1.28f, 24f, 17f),
 }
 
+enum class HapticStrength(
+  val label: String,
+  val durationMs: Long,
+  val amplitude: Int,
+) {
+  SUBTLE("Subtle", 8L, 52),
+  BALANCED("Balanced", 14L, 96),
+  CRISP("Crisp", 22L, 148),
+}
+
 data class KeyboardPreferencesState(
   val splitPreference: SplitModePreference = SplitModePreference.AUTO,
   val keyHeightPreference: KeyHeightPreference = KeyHeightPreference.NORMAL,
@@ -39,8 +50,14 @@ data class KeyboardPreferencesState(
   val customSplitGapDp: Float = 72f,
   val showLatinHints: Boolean = true,
   val hapticFeedback: Boolean = true,
+  val hapticStrength: HapticStrength = HapticStrength.SUBTLE,
   val wordPredictionsEnabled: Boolean = true,
+  val autoCorrectionEnabled: Boolean = true,
   val learnWordsEnabled: Boolean = true,
+  val themeMode: KeyboardThemeMode = KeyboardThemeMode.DARK,
+  val customAccentArgb: Long = 0xFF10B981L,
+  val customKeyTintArgb: Long = 0xFF1D2E28L,
+  val customDarkBase: Boolean = true,
 )
 
 data class KeyboardLayoutMetrics(

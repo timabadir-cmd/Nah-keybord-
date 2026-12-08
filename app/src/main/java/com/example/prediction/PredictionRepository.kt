@@ -53,12 +53,26 @@ class PredictionRepository private constructor(
     previousWord: String?,
     language: String,
     limit: Int = 6,
+    autoCorrectEnabled: Boolean = true,
   ): List<WordPrediction> {
     return engine.predict(
       prefix = prefix,
       previousWord = previousWord,
       language = language,
       limit = limit,
+      autoCorrectEnabled = autoCorrectEnabled,
+    )
+  }
+
+  fun findBestAutoCorrection(
+    word: String,
+    previousWord: String?,
+    language: String,
+  ): WordPrediction? {
+    return engine.findBestAutoCorrection(
+      word = word,
+      previousWord = previousWord,
+      language = language,
     )
   }
 
@@ -136,29 +150,33 @@ class PredictionRepository private constructor(
   }
 
   private suspend fun seedStarterDictionariesIfNeeded() {
+    val amSeeds = StarterDictionaries.amharicSeedWords.map { (word, base) ->
+      LearnedWordEntity(
+        word = word,
+        language = WordPredictionEngine.LANG_AMHARIC,
+        userFrequency = 0,
+        baseFrequency = base,
+        lastUsedMs = 0L,
+        isUserLearned = false,
+      )
+    }
+    val enSeeds = StarterDictionaries.englishSeedWords.map { (word, base) ->
+      LearnedWordEntity(
+        word = word,
+        language = WordPredictionEngine.LANG_ENGLISH,
+        userFrequency = 0,
+        baseFrequency = base,
+        lastUsedMs = 0L,
+        isUserLearned = false,
+      )
+    }
     val existingWords = dao.getAllWords()
+    val allSeeds = amSeeds + enSeeds
     if (existingWords.isEmpty()) {
-      val amSeeds = StarterDictionaries.amharicSeedWords.map { (word, base) ->
-        LearnedWordEntity(
-          word = word,
-          language = WordPredictionEngine.LANG_AMHARIC,
-          userFrequency = 0,
-          baseFrequency = base,
-          lastUsedMs = 0L,
-          isUserLearned = false,
-        )
-      }
-      val enSeeds = StarterDictionaries.englishSeedWords.map { (word, base) ->
-        LearnedWordEntity(
-          word = word,
-          language = WordPredictionEngine.LANG_ENGLISH,
-          userFrequency = 0,
-          baseFrequency = base,
-          lastUsedMs = 0L,
-          isUserLearned = false,
-        )
-      }
-      dao.insertSeedWords(amSeeds + enSeeds)
+      dao.insertSeedWords(allSeeds)
+      seedBigramsOnly()
+    } else if (existingWords.size < allSeeds.size) {
+      dao.insertSeedWords(allSeeds)
       seedBigramsOnly()
     }
   }

@@ -27,6 +27,7 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.example.MainActivity
+import com.example.clipboard.ClipboardRepository
 import com.example.keyboard.KeyboardController
 import com.example.keyboard.KeyboardTextTarget
 import com.example.keyboard.NuhKeyboardView
@@ -58,6 +59,7 @@ class NuhInputMethodService :
     get() = savedStateController.savedStateRegistry
 
   private lateinit var predictionRepository: PredictionRepository
+  private lateinit var clipboardRepository: ClipboardRepository
   private lateinit var keyboardController: KeyboardController
 
   private val imeTextTarget = object : KeyboardTextTarget {
@@ -126,6 +128,7 @@ class NuhInputMethodService :
     lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
     NuhPreferencesStore.init(this)
     predictionRepository = PredictionRepository.getInstance(this)
+    clipboardRepository = ClipboardRepository.getInstance(this)
     keyboardController = KeyboardController(
       target = imeTextTarget,
       predictionStore = RepositoryPredictionStore(predictionRepository),
@@ -142,6 +145,7 @@ class NuhInputMethodService :
         keyboardController.updatePredictionSettings(
           predictionsEnabled = prefs.wordPredictionsEnabled,
           learnEnabled = prefs.learnWordsEnabled,
+          autoCorrectEnabled = prefs.autoCorrectionEnabled,
         )
       }
     }
@@ -157,12 +161,19 @@ class NuhInputMethodService :
     return ComposeView(this).apply {
       setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
       setContent {
-        NuhKeyboardTheme {
-          val prefs by NuhPreferencesStore.state.collectAsStateWithLifecycle()
+        val prefs by NuhPreferencesStore.state.collectAsStateWithLifecycle()
+        val clipboardItems by clipboardRepository.recentClips.collectAsStateWithLifecycle()
+        NuhKeyboardTheme(
+          themeMode = prefs.themeMode,
+          customAccentArgb = prefs.customAccentArgb,
+          customKeyTintArgb = prefs.customKeyTintArgb,
+          customDarkBase = prefs.customDarkBase,
+        ) {
           val isUnfolded = ResponsiveKeyboardLayoutManager.isHardwareUnfoldedOrTablet(this@NuhInputMethodService)
           NuhKeyboardView(
             controller = keyboardController,
             preferences = prefs,
+            clipboardItems = clipboardItems,
             hasFoldingFeature = isUnfolded,
             detectedHingeWidthDp = if (isUnfolded) 72f else 0f,
             onToggleSplitPreference = {
@@ -177,6 +188,10 @@ class NuhInputMethodService :
             onSelectTextSizePreset = { preset ->
               NuhPreferencesStore.updateTextSizePreset(this@NuhInputMethodService, preset)
             },
+            onSyncClipboard = { clipboardRepository.syncFromSystemClipboard(this@NuhInputMethodService) },
+            onTogglePinClipboard = { item -> clipboardRepository.togglePin(item) },
+            onDeleteClipboard = { id -> clipboardRepository.deleteClip(id) },
+            onClearClipboard = { clipboardRepository.clearUnpinned() },
             modifier = Modifier
               .fillMaxWidth()
               .padding(bottom = 4.dp),
@@ -189,10 +204,12 @@ class NuhInputMethodService :
   override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
     super.onStartInputView(info, restarting)
     NuhPreferencesStore.reload(this)
+    clipboardRepository.syncFromSystemClipboard(this)
     val prefs = NuhPreferencesStore.state.value
     keyboardController.updatePredictionSettings(
       predictionsEnabled = prefs.wordPredictionsEnabled,
       learnEnabled = prefs.learnWordsEnabled,
+      autoCorrectEnabled = prefs.autoCorrectionEnabled,
     )
     val before = currentInputConnection?.getTextBeforeCursor(64, 0)?.toString().orEmpty()
     keyboardController.syncContextFromTextBeforeCursor(before)

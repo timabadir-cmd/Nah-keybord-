@@ -8,15 +8,20 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.clipboard.ClipboardRepository
 import com.example.ime.NuhInputMethodService
+import com.example.keyboard.HapticStrength
 import com.example.keyboard.KeyHeightPreference
 import com.example.keyboard.KeyboardController
 import com.example.keyboard.KeyboardTextTarget
 import com.example.keyboard.NuhPreferencesStore
 import com.example.keyboard.RepositoryPredictionStore
 import com.example.keyboard.SplitModePreference
+import com.example.prediction.ClipboardItemEntity
 import com.example.prediction.LearnedWordEntity
 import com.example.prediction.PredictionRepository
+import com.example.ui.theme.CustomThemePreset
+import com.example.ui.theme.KeyboardThemeMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -41,6 +46,7 @@ data class ImeRegistrationStatus(
 class NuhStudioViewModel(application: Application) : AndroidViewModel(application) {
 
   private val predictionRepository = PredictionRepository.getInstance(application)
+  private val clipboardRepository = ClipboardRepository.getInstance(application)
 
   private val _scratchpad = MutableStateFlow(
     TextFieldValue(text = "", selection = TextRange(0)),
@@ -82,6 +88,14 @@ class NuhStudioViewModel(application: Application) : AndroidViewModel(applicatio
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = 0,
+      )
+
+  val clipboardItems: StateFlow<List<ClipboardItemEntity>> =
+    clipboardRepository.observeRecentClips()
+      .stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
       )
 
   private val playgroundTarget = object : KeyboardTextTarget {
@@ -182,6 +196,7 @@ class NuhStudioViewModel(application: Application) : AndroidViewModel(applicatio
         keyboardController.updatePredictionSettings(
           predictionsEnabled = prefs.wordPredictionsEnabled,
           learnEnabled = prefs.learnWordsEnabled,
+          autoCorrectEnabled = prefs.autoCorrectionEnabled,
         )
       }
     }
@@ -275,12 +290,60 @@ class NuhStudioViewModel(application: Application) : AndroidViewModel(applicatio
     NuhPreferencesStore.updateHapticFeedback(getApplication(), enabled)
   }
 
+  fun setHapticStrength(strength: HapticStrength) {
+    NuhPreferencesStore.updateHapticStrength(getApplication(), strength)
+  }
+
   fun setWordPredictionsEnabled(enabled: Boolean) {
     NuhPreferencesStore.updateWordPredictionsEnabled(getApplication(), enabled)
   }
 
+  fun setAutoCorrectionEnabled(enabled: Boolean) {
+    NuhPreferencesStore.updateAutoCorrectionEnabled(getApplication(), enabled)
+  }
+
   fun setLearnWordsEnabled(enabled: Boolean) {
     NuhPreferencesStore.updateLearnWordsEnabled(getApplication(), enabled)
+  }
+
+  fun setThemeMode(mode: KeyboardThemeMode) {
+    NuhPreferencesStore.updateThemeMode(getApplication(), mode)
+  }
+
+  fun applyCustomThemePreset(preset: CustomThemePreset) {
+    NuhPreferencesStore.applyCustomPreset(getApplication(), preset)
+  }
+
+  fun setCustomAccentColor(argb: Long) {
+    NuhPreferencesStore.updateCustomAccent(getApplication(), argb)
+  }
+
+  fun setCustomKeyTintColor(argb: Long) {
+    NuhPreferencesStore.updateCustomKeyTint(getApplication(), argb)
+  }
+
+  fun setCustomDarkBase(darkBase: Boolean) {
+    NuhPreferencesStore.updateCustomDarkBase(getApplication(), darkBase)
+  }
+
+  fun syncClipboard() {
+    clipboardRepository.syncFromSystemClipboard(getApplication())
+  }
+
+  fun recordClipboardText(text: String) {
+    clipboardRepository.recordCopiedText(text)
+  }
+
+  fun togglePinClipboardItem(item: ClipboardItemEntity) {
+    clipboardRepository.togglePin(item)
+  }
+
+  fun deleteClipboardItem(id: Long) {
+    clipboardRepository.deleteClip(id)
+  }
+
+  fun clearClipboardHistory() {
+    clipboardRepository.clearUnpinned()
   }
 
   fun forgetLearnedWord(entity: LearnedWordEntity) {

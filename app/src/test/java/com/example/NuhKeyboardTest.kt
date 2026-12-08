@@ -1,8 +1,13 @@
 package com.example
 
+import androidx.compose.ui.graphics.Color
+import com.example.clipboard.ClipboardHistoryBuffer
 import com.example.keyboard.EnginePredictionStore
 import com.example.keyboard.EthiopicPhoneticEngine
+import com.example.keyboard.HapticStrength
+import com.example.keyboard.KeyKind
 import com.example.keyboard.KeyboardController
+import com.example.keyboard.KeyboardKey
 import com.example.keyboard.KeyboardLayouts
 import com.example.keyboard.KeyboardMode
 import com.example.keyboard.KeyboardPreferencesState
@@ -12,6 +17,8 @@ import com.example.keyboard.SplitModePreference
 import com.example.keyboard.TextSizePreset
 import com.example.keyboard.VowelSlot
 import com.example.prediction.WordPredictionEngine
+import com.example.ui.theme.KeyboardThemeEngine
+import com.example.ui.theme.KeyboardThemeMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -245,5 +252,197 @@ class NuhKeyboardTest {
     assertTrue(small.hintTextSizeSp.value < extraLarge.hintTextSizeSp.value)
     assertTrue(small.predictionTextSizeSp.value < extraLarge.predictionTextSizeSp.value)
     assertTrue(small.keyHeightDp.value < extraLarge.keyHeightDp.value)
+  }
+
+  @Test
+  fun englishDictionaryAutoCorrectionSuggestsAndCommitsOnSpaceWithUndo() {
+    val target = FakeTextTarget()
+    val engine = WordPredictionEngine().apply { loadStarterDefaultsIfEmpty() }
+    val controller = KeyboardController(
+      target = target,
+      predictionStore = EnginePredictionStore(engine),
+    )
+    controller.toggleLanguage() // Switch to English
+
+    // Type "Helo" (capitalized typo for "hello")
+    listOf("H", "e", "l", "o").forEach { letter ->
+      controller.onKeyPressed(
+        KeyboardKey(id = "k_$letter", primaryLabel = letter, kind = KeyKind.CHARACTER),
+      )
+    }
+    assertEquals("Helo", target.buffer.toString())
+
+    val suggestions = controller.uiState.value.predictions
+    assertTrue(suggestions.isNotEmpty())
+    assertEquals("Hello", suggestions.first().word)
+    assertTrue(suggestions.first().isAutoCorrection)
+
+    // Space auto-corrects to "Hello "
+    controller.onKeyPressed(
+      KeyboardKey(id = "space", primaryLabel = "English", kind = KeyKind.SPACE),
+    )
+    assertEquals("Hello ", target.buffer.toString())
+
+    // Immediate Backspace undoes auto-correction back to "Helo"
+    controller.onKeyPressed(
+      KeyboardKey(id = "backspace", primaryLabel = "", kind = KeyKind.BACKSPACE),
+    )
+    assertEquals("Helo", target.buffer.toString())
+    assertEquals("Helo", controller.uiState.value.currentWord)
+
+    // Disabling auto-correction leaves raw input on Space
+    controller.updatePredictionSettings(
+      predictionsEnabled = true,
+      learnEnabled = true,
+      autoCorrectEnabled = false,
+    )
+    controller.onKeyPressed(
+      KeyboardKey(id = "space", primaryLabel = "English", kind = KeyKind.SPACE),
+    )
+    assertEquals("Helo ", target.buffer.toString())
+  }
+
+  @Test
+  fun amharicFidelDictionaryAutoCorrectionFixesWrongVowelOrder() {
+    val target = FakeTextTarget()
+    val engine = WordPredictionEngine().apply { loadStarterDefaultsIfEmpty() }
+    val controller = KeyboardController(
+      target = target,
+      predictionStore = EnginePredictionStore(engine),
+    )
+
+    // Type "ሰለም" (wrong vowel order in middle character; target dictionary word is "ሰላም")
+    val rows = KeyboardLayouts.buildAmharicRows(false, null, KeyboardMode.AMHARIC)
+    val sKey = rows.flatMap { it.combinedKeys }.first { it.id == "key_s" }
+    val lKey = rows.flatMap { it.combinedKeys }.first { it.id == "key_l" }
+    val mKey = rows.flatMap { it.combinedKeys }.first { it.id == "key_m" }
+    val sixthVowelKey = rows.flatMap { it.combinedKeys }.first { it.vowelSlot == VowelSlot.SIXTH }
+
+    controller.onKeyPressed(sKey)
+    controller.onKeyPressed(lKey)
+    controller.onKeyPressed(mKey)
+    controller.onKeyPressed(sixthVowelKey) // 6th order turns መ -> ም
+
+    assertEquals("ሰለም", target.buffer.toString())
+    val firstPrediction = controller.uiState.value.predictions.firstOrNull()
+    assertEquals("ሰላም", firstPrediction?.word)
+    assertTrue(firstPrediction?.isAutoCorrection == true)
+
+    controller.onKeyPressed(
+      KeyboardKey(id = "space", primaryLabel = "አማርኛ", kind = KeyKind.SPACE),
+    )
+    assertEquals("ሰላም ", target.buffer.toString())
+  }
+
+  @Test
+  fun subtleHapticStrengthPresetsIncreaseProgressively() {
+    val prefs = KeyboardPreferencesState()
+    assertTrue(prefs.hapticFeedback)
+    assertEquals(HapticStrength.SUBTLE, prefs.hapticStrength)
+    assertTrue(HapticStrength.SUBTLE.durationMs < HapticStrength.BALANCED.durationMs)
+    assertTrue(HapticStrength.BALANCED.durationMs < HapticStrength.CRISP.durationMs)
+    assertTrue(HapticStrength.SUBTLE.amplitude < HapticStrength.CRISP.amplitude)
+  }
+
+  @Test
+  fun themeEngineResolvesDarkLightAndCustomModesWithContrast() {
+    val dark = KeyboardThemeEngine.resolve(
+      mode = KeyboardThemeMode.DARK,
+      customAccentArgb = 0xFF5CA9FFL,
+      customKeyTintArgb = 0xFF2B2E35L,
+      customDarkBase = true,
+    )
+    assertFalse(dark.isLight)
+    assertEquals(KeyboardThemeMode.DARK, dark.mode)
+
+    val light = KeyboardThemeEngine.resolve(
+      mode = KeyboardThemeMode.LIGHT,
+      customAccentArgb = 0xFF5CA9FFL,
+      customKeyTintArgb = 0xFF2B2E35L,
+      customDarkBase = true,
+    )
+    assertTrue(light.isLight)
+    assertEquals(KeyboardThemeMode.LIGHT, light.mode)
+
+    val customBrightAccentDarkBase = KeyboardThemeEngine.resolve(
+      mode = KeyboardThemeMode.CUSTOM,
+      customAccentArgb = 0xFF10B981L,
+      customKeyTintArgb = 0xFF1D2E28L,
+      customDarkBase = true,
+    )
+    assertFalse(customBrightAccentDarkBase.isLight)
+    assertEquals(Color(0xFF10B981L), customBrightAccentDarkBase.accentColor)
+    assertEquals(Color(0xFF1D2E28L), customBrightAccentDarkBase.keySurfaceDefault)
+
+    val customLightSurface = KeyboardThemeEngine.resolve(
+      mode = KeyboardThemeMode.CUSTOM,
+      customAccentArgb = 0xFF2563EBL,
+      customKeyTintArgb = 0xFFF0F6FFL,
+      customDarkBase = false,
+    )
+    assertTrue(customLightSurface.isLight)
+    assertEquals(Color(0xFFFFFFFF), customLightSurface.onAccentColor)
+    assertEquals(Color(0xFFF0F6FFL), customLightSurface.keySurfaceDefault)
+  }
+
+  @Test
+  fun clipboardHistoryBufferDeduplicatesPinsAndBoundsUnpinnedItems() {
+    val buffer = ClipboardHistoryBuffer(maxUnpinnedItems = 3)
+    assertTrue(buffer.addOrUpdate("   ", nowMs = 10L).isEmpty())
+
+    buffer.addOrUpdate("ሰላም", nowMs = 100L)
+    buffer.addOrUpdate("ኢትዮጵያ", nowMs = 200L)
+    buffer.addOrUpdate("Hello", nowMs = 300L)
+
+    // Pin the oldest clip ("ሰላም") so it survives trimming and floats to top
+    val pinnedId = buffer.snapshot().first { it.content == "ሰላም" }.id
+    buffer.togglePin(pinnedId)
+
+    // Add 3 more unpinned items — unpinned should stay bounded to 3 while pinned remains
+    buffer.addOrUpdate("Fourth", nowMs = 400L)
+    buffer.addOrUpdate("Fifth", nowMs = 500L)
+    val snapAfterTrim = buffer.snapshot()
+    assertEquals(4, snapAfterTrim.size)
+    assertEquals("ሰላም", snapAfterTrim.first().content)
+    assertTrue(snapAfterTrim.first().isPinned)
+    assertFalse(snapAfterTrim.any { it.content == "ኢትዮጵያ" })
+
+    // Duplicate of existing item updates timestamp without duplicating entry
+    buffer.addOrUpdate("Hello", nowMs = 600L)
+    val helloCount = buffer.snapshot().count { it.content == "Hello" }
+    assertEquals(1, helloCount)
+    assertEquals("Hello", buffer.snapshot().first { !it.isPinned }.content)
+
+    // Clearing unpinned leaves only pinned items
+    val afterClear = buffer.clearUnpinned()
+    assertEquals(1, afterClear.size)
+    assertEquals("ሰላም", afterClear.first().content)
+
+    // Deleting removes pinned item as well
+    assertTrue(buffer.delete(pinnedId).isEmpty())
+  }
+
+  @Test
+  fun controllerPastesClipboardTextAndUpdatesWordContext() {
+    val target = FakeTextTarget()
+    val engine = WordPredictionEngine().apply { loadStarterDefaultsIfEmpty() }
+    val controller = KeyboardController(
+      target = target,
+      predictionStore = EnginePredictionStore(engine),
+    )
+
+    val rows = KeyboardLayouts.buildAmharicRows(false, null, KeyboardMode.AMHARIC)
+    val sKey = rows.flatMap { it.combinedKeys }.first { it.id == "key_s" }
+    controller.onKeyPressed(sKey)
+    assertTrue(controller.uiState.value.activeFamily != null)
+
+    controller.pasteClipboardText("ሰላም ኢትዮጵያ")
+    assertEquals("ሰሰላም ኢትዮጵያ", target.buffer.toString())
+    assertTrue(controller.uiState.value.activeFamily == null)
+    assertEquals("ኢትዮጵያ", controller.uiState.value.currentWord)
+    assertEquals("ሰሰላም", controller.uiState.value.previousWord)
+
+    controller.pasteClipboardText("   ")
+    assertEquals("ሰሰላም ኢትዮጵያ", target.buffer.toString())
   }
 }

@@ -19,7 +19,20 @@ interface KeyboardTextTarget {
 }
 
 interface PredictionStore {
-  fun predict(prefix: String, previousWord: String?, language: String, limit: Int = 6): List<WordPrediction>
+  fun predict(
+    prefix: String,
+    previousWord: String?,
+    language: String,
+    limit: Int = 6,
+    autoCorrectEnabled: Boolean = true,
+  ): List<WordPrediction>
+
+  fun findBestAutoCorrection(
+    word: String,
+    previousWord: String?,
+    language: String,
+  ): WordPrediction?
+
   fun learnWord(word: String, previousWord: String?, language: String, learnEnabled: Boolean)
 }
 
@@ -31,7 +44,15 @@ class RepositoryPredictionStore(
     previousWord: String?,
     language: String,
     limit: Int,
-  ): List<WordPrediction> = repository.predict(prefix, previousWord, language, limit)
+    autoCorrectEnabled: Boolean,
+  ): List<WordPrediction> =
+    repository.predict(prefix, previousWord, language, limit, autoCorrectEnabled)
+
+  override fun findBestAutoCorrection(
+    word: String,
+    previousWord: String?,
+    language: String,
+  ): WordPrediction? = repository.findBestAutoCorrection(word, previousWord, language)
 
   override fun learnWord(
     word: String,
@@ -51,7 +72,15 @@ class EnginePredictionStore(
     previousWord: String?,
     language: String,
     limit: Int,
-  ): List<WordPrediction> = engine.predict(prefix, previousWord, language, limit)
+    autoCorrectEnabled: Boolean,
+  ): List<WordPrediction> =
+    engine.predict(prefix, previousWord, language, limit, autoCorrectEnabled)
+
+  override fun findBestAutoCorrection(
+    word: String,
+    previousWord: String?,
+    language: String,
+  ): WordPrediction? = engine.findBestAutoCorrection(word, previousWord, language)
 
   override fun learnWord(
     word: String,
@@ -65,6 +94,11 @@ class EnginePredictionStore(
   }
 }
 
+data class AutoCorrectionRecord(
+  val originalWord: String,
+  val committedText: String,
+)
+
 data class KeyboardUiState(
   val mode: KeyboardMode = KeyboardMode.AMHARIC,
   val shifted: Boolean = false,
@@ -74,6 +108,7 @@ data class KeyboardUiState(
   val currentWord: String = "",
   val previousWord: String? = null,
   val predictions: List<WordPrediction> = emptyList(),
+  val lastAutoCorrection: AutoCorrectionRecord? = null,
 ) {
   val rows: List<SplitKeyboardRow>
     get() = when (mode) {
@@ -107,25 +142,35 @@ class KeyboardController(
   @Volatile
   var wordPredictionsEnabled: Boolean = true
 
+  @Volatile
+  var autoCorrectionEnabled: Boolean = true
+
   init {
     refreshPredictions()
   }
 
-  fun updatePredictionSettings(predictionsEnabled: Boolean, learnEnabled: Boolean) {
+  fun updatePredictionSettings(
+    predictionsEnabled: Boolean,
+    learnEnabled: Boolean,
+    autoCorrectEnabled: Boolean = autoCorrectionEnabled,
+  ) {
     wordPredictionsEnabled = predictionsEnabled
     learnWordsEnabled = learnEnabled
+    autoCorrectionEnabled = autoCorrectEnabled
     refreshPredictions()
   }
 
   fun refreshPredictions() {
     _uiState.update { state ->
-      val updatedPredictions = if (wordPredictionsEnabled) {
-        predictionStore.predict(
+      val updatedPredictions = if (wordPredictionsEnabled || (autoCorrectionEnabled && state.currentWord.isNotEmpty())) {
+        val raw = predictionStore.predict(
           prefix = state.currentWord,
           previousWord = state.previousWord,
           language = state.activeLanguageCode,
           limit = 7,
+          autoCorrectEnabled = autoCorrectionEnabled,
         )
+        if (wordPredictionsEnabled) raw else raw.filter { it.isAutoCorrection }
       } else {
         emptyList()
       }
@@ -147,6 +192,7 @@ class KeyboardController(
             activeGlyph = family.baseGlyph,
             shifted = false,
             currentWord = it.currentWord + family.baseGlyph,
+            lastAutoCorrection = null,
           )
         }
         refreshPredictions()
@@ -171,6 +217,7 @@ class KeyboardController(
             state.copy(
               activeGlyph = outputGlyph,
               currentWord = updatedWord,
+              lastAutoCorrection = null,
             )
           }
         } else {
@@ -180,6 +227,7 @@ class KeyboardController(
               activeFamily = EthiopicPhoneticEngine.defaultVowelFamily,
               activeGlyph = outputGlyph,
               currentWord = it.currentWord + outputGlyph,
+              lastAutoCorrection = null,
             )
           }
         }
@@ -188,51 +236,74 @@ class KeyboardController(
 
       KeyKind.CHARACTER -> {
         val label = key.primaryLabel
-        target.commitText(label)
         val isWordChar = label.all { ch ->
           ch.isLetter() || ch == '\'' || ch in '\u1200'..'\u135A'
         }
         if (isWordChar) {
+          target.commitText(label)
           _uiState.update {
             it.copy(
               activeFamily = null,
               activeGlyph = null,
               shifted = if (current.mode == KeyboardMode.ENGLISH && current.shifted) false else it.shifted,
               currentWord = it.currentWord + label,
+              lastAutoCorrection = null,
             )
           }
         } else {
-          finalizeWordBoundary(resetPrevious = label in setOf(".", "?", "!", "።", "፧"))
+          val isSentenceEnd = label in setOf(".", "?", "!", "።", "፧")
+          commitDelimiterWithAutoCorrection(
+            delimiter = label,
+            resetPrevious = isSentenceEnd,
+          )
         }
         refreshPredictions()
       }
 
       KeyKind.PUNCTUATION_BLUE -> {
-        target.commitText(key.primaryLabel)
         val isSentenceEnd = key.primaryLabel in setOf(".", "?", "!", "።", "፧")
-        finalizeWordBoundary(resetPrevious = isSentenceEnd)
+        commitDelimiterWithAutoCorrection(
+          delimiter = key.primaryLabel,
+          resetPrevious = isSentenceEnd,
+        )
         refreshPredictions()
       }
 
       KeyKind.SHIFT -> {
-        _uiState.update { it.copy(shifted = !it.shifted) }
+        _uiState.update { it.copy(shifted = !it.shifted, lastAutoCorrection = null) }
       }
 
       KeyKind.BACKSPACE -> {
-        target.deleteBackward()
-        _uiState.update { state ->
-          val updatedWord = if (state.currentWord.isNotEmpty()) {
-            val start = Character.offsetByCodePoints(state.currentWord, state.currentWord.length, -1)
-            state.currentWord.substring(0, start)
-          } else {
-            ""
+        val undoRecord = current.lastAutoCorrection
+        if (undoRecord != null && current.currentWord.isEmpty()) {
+          target.replaceCurrentWord(undoRecord.committedText.length, undoRecord.originalWord)
+          _uiState.update { state ->
+            val lastCharFam = undoRecord.originalWord.takeLast(1)
+              .let { EthiopicPhoneticEngine.findFamilyByGlyph(it) }
+            state.copy(
+              activeFamily = lastCharFam,
+              activeGlyph = undoRecord.originalWord.takeLast(1).ifEmpty { null },
+              currentWord = undoRecord.originalWord,
+              lastAutoCorrection = null,
+            )
           }
-          state.copy(
-            activeFamily = null,
-            activeGlyph = null,
-            currentWord = updatedWord,
-            previousWord = if (state.currentWord.isEmpty()) null else state.previousWord,
-          )
+        } else {
+          target.deleteBackward()
+          _uiState.update { state ->
+            val updatedWord = if (state.currentWord.isNotEmpty()) {
+              val start = Character.offsetByCodePoints(state.currentWord, state.currentWord.length, -1)
+              state.currentWord.substring(0, start)
+            } else {
+              ""
+            }
+            state.copy(
+              activeFamily = null,
+              activeGlyph = null,
+              currentWord = updatedWord,
+              previousWord = if (state.currentWord.isEmpty()) null else state.previousWord,
+              lastAutoCorrection = null,
+            )
+          }
         }
         refreshPredictions()
       }
@@ -261,8 +332,10 @@ class KeyboardController(
       }
 
       KeyKind.SPACE -> {
-        target.commitText(" ")
-        finalizeWordBoundary(resetPrevious = false)
+        commitDelimiterWithAutoCorrection(
+          delimiter = " ",
+          resetPrevious = false,
+        )
         refreshPredictions()
       }
 
@@ -292,6 +365,7 @@ class KeyboardController(
         currentWord = "",
         previousWord = prediction.word,
         shifted = false,
+        lastAutoCorrection = null,
       )
     }
     refreshPredictions()
@@ -330,6 +404,48 @@ class KeyboardController(
         activeGlyph = null,
         currentWord = "",
         previousWord = phrase,
+        lastAutoCorrection = null,
+      )
+    }
+    refreshPredictions()
+  }
+
+  fun pasteClipboardText(text: String) {
+    if (text.isBlank()) return
+    target.commitText(text)
+    val trimmedEnd = text.trimEnd()
+    val rawTokens = trimmedEnd.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val startsWithWhitespace = text.first().isWhitespace()
+    val endsWithWhitespace = text.last().isWhitespace()
+    _uiState.update { state ->
+      val tokens = if (!startsWithWhitespace && state.currentWord.isNotEmpty() && rawTokens.isNotEmpty()) {
+        listOf(state.currentWord + rawTokens.first()) + rawTokens.drop(1)
+      } else {
+        rawTokens
+      }
+      val nextCurrent: String
+      val nextPrev: String?
+      if (endsWithWhitespace || tokens.isEmpty()) {
+        nextCurrent = ""
+        nextPrev = tokens.lastOrNull() ?: state.previousWord
+      } else if (tokens.size == 1) {
+        nextCurrent = tokens.first()
+        nextPrev = if (!startsWithWhitespace && state.currentWord.isNotEmpty()) {
+          state.previousWord
+        } else {
+          state.currentWord.ifEmpty { state.previousWord }
+        }
+      } else {
+        nextCurrent = tokens.last()
+        nextPrev = tokens[tokens.size - 2]
+      }
+      state.copy(
+        activeFamily = null,
+        activeGlyph = null,
+        longPressKey = null,
+        currentWord = nextCurrent,
+        previousWord = nextPrev,
+        lastAutoCorrection = null,
       )
     }
     refreshPredictions()
@@ -455,6 +571,49 @@ class KeyboardController(
     target.onOpenSettings()
   }
 
+  private fun commitDelimiterWithAutoCorrection(
+    delimiter: String,
+    resetPrevious: Boolean,
+  ) {
+    val current = _uiState.value
+    val typedWord = current.currentWord
+    val correction = if (autoCorrectionEnabled && typedWord.isNotEmpty()) {
+      predictionStore.findBestAutoCorrection(
+        word = typedWord,
+        previousWord = current.previousWord,
+        language = current.activeLanguageCode,
+      )
+    } else {
+      null
+    }
+
+    if (correction != null) {
+      val committed = "${correction.word}$delimiter"
+      target.replaceCurrentWord(typedWord.length, committed)
+      predictionStore.learnWord(
+        word = correction.word,
+        previousWord = current.previousWord,
+        language = current.activeLanguageCode,
+        learnEnabled = learnWordsEnabled,
+      )
+      _uiState.update { state ->
+        state.copy(
+          activeFamily = null,
+          activeGlyph = null,
+          currentWord = "",
+          previousWord = if (resetPrevious) null else correction.word,
+          lastAutoCorrection = AutoCorrectionRecord(
+            originalWord = typedWord,
+            committedText = committed,
+          ),
+        )
+      }
+    } else {
+      target.commitText(delimiter)
+      finalizeWordBoundary(resetPrevious = resetPrevious)
+    }
+  }
+
   private fun finalizeWordBoundary(resetPrevious: Boolean) {
     val current = _uiState.value
     val word = current.currentWord
@@ -476,6 +635,7 @@ class KeyboardController(
           word.isNotEmpty() -> word
           else -> state.previousWord
         },
+        lastAutoCorrection = null,
       )
     }
   }

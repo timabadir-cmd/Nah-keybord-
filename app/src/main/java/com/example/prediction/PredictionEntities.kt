@@ -24,3 +24,11 @@ data class WordBigramEntity(
   val count: Int = 1,
   val lastUsedMs: Long = 0L,
 )
+
+@Entity(tableName = "clipboard_items")
+data class ClipboardItemEntity(
+  @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+  val content: String,
+  val timestampMs: Long = 0L,
+  val isPinned: Boolean = false,
+)

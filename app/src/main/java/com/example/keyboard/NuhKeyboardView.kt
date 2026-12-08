@@ -1,6 +1,5 @@
 package com.example.keyboard
 
-import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -19,9 +18,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -31,8 +32,11 @@ import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.VerticalSplit
 import androidx.compose.material3.Icon
@@ -65,51 +69,49 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.prediction.ClipboardItemEntity
 import com.example.prediction.WordPrediction
-import com.example.ui.theme.KeyAccentCyan
-import com.example.ui.theme.KeyDividerHinge
-import com.example.ui.theme.KeySurfaceActiveShift
-import com.example.ui.theme.KeySurfaceDefault
-import com.example.ui.theme.KeySurfaceEnter
-import com.example.ui.theme.KeySurfacePressed
-import com.example.ui.theme.KeySurfaceSpecial
-import com.example.ui.theme.KeyTextHint
-import com.example.ui.theme.KeyTextPrimary
-import com.example.ui.theme.KeyVowelBlue
-import com.example.ui.theme.KeyboardBackdrop
+import com.example.ui.theme.LocalNuhTheme
 import com.example.ui.theme.NotoEthiopicFontFamily
-import com.example.ui.theme.ObsidianCardBorder
-import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.SpaceGroteskFontFamily
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun NuhKeyboardView(
   controller: KeyboardController,
   preferences: KeyboardPreferencesState,
+  clipboardItems: List<ClipboardItemEntity> = emptyList(),
   hasFoldingFeature: Boolean = false,
   detectedHingeWidthDp: Float = 0f,
   onToggleSplitPreference: () -> Unit = {},
   onSelectTextSizePreset: (TextSizePreset) -> Unit = {},
+  onSyncClipboard: () -> Unit = {},
+  onTogglePinClipboard: (ClipboardItemEntity) -> Unit = {},
+  onDeleteClipboard: (Long) -> Unit = {},
+  onClearClipboard: () -> Unit = {},
   onOpenSettings: () -> Unit = { controller.openSettings() },
   modifier: Modifier = Modifier,
 ) {
   val uiState by controller.uiState.collectAsStateWithLifecycle()
   val view = LocalView.current
+  val theme = LocalNuhTheme.current
 
-  fun performHaptic() {
-    if (preferences.hapticFeedback) {
-      view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
-    }
+  fun performHaptic(isRepeat: Boolean = false) {
+    NuhHapticFeedbackHelper.triggerKeyPress(
+      view = view,
+      enabled = preferences.hapticFeedback,
+      strength = preferences.hapticStrength,
+      isRepeat = isRepeat,
+    )
   }
 
   BoxWithConstraints(
     modifier = modifier
       .fillMaxWidth()
-      .background(KeyboardBackdrop),
+      .background(theme.keyboardBackdrop),
   ) {
     val metrics = remember(
       maxWidth,
@@ -126,6 +128,7 @@ fun NuhKeyboardView(
     }
 
     var showTextSizeMenu by remember { mutableStateOf(false) }
+    var showClipboardPanel by remember { mutableStateOf(false) }
 
     Column(
       modifier = Modifier
@@ -141,7 +144,9 @@ fun NuhKeyboardView(
         metrics = metrics,
         currentTextSize = preferences.textSizePreset,
         isTextSizeMenuOpen = showTextSizeMenu,
-        wordPredictionsEnabled = preferences.wordPredictionsEnabled,
+        isClipboardOpen = showClipboardPanel,
+        clipboardCount = clipboardItems.size,
+        wordPredictionsEnabled = preferences.wordPredictionsEnabled || preferences.autoCorrectionEnabled,
         onPredictionSelected = { prediction ->
           performHaptic()
           controller.onPredictionSelected(prediction)
@@ -154,9 +159,20 @@ fun NuhKeyboardView(
           performHaptic()
           onToggleSplitPreference()
         },
+        onToggleClipboard = {
+          performHaptic()
+          val next = !showClipboardPanel
+          showClipboardPanel = next
+          if (next) {
+            showTextSizeMenu = false
+            onSyncClipboard()
+          }
+        },
         onToggleTextSizeMenu = {
           performHaptic()
-          showTextSizeMenu = !showTextSizeMenu
+          val next = !showTextSizeMenu
+          showTextSizeMenu = next
+          if (next) showClipboardPanel = false
         },
         onToggleLanguage = {
           performHaptic()
@@ -178,6 +194,34 @@ fun NuhKeyboardView(
             showTextSizeMenu = false
           },
           onDismiss = { showTextSizeMenu = false },
+        )
+      }
+
+      AnimatedVisibility(
+        visible = showClipboardPanel,
+        enter = fadeIn(),
+        exit = fadeOut(),
+      ) {
+        ClipboardManagerPanel(
+          items = clipboardItems,
+          onPasteItem = { item ->
+            performHaptic()
+            controller.pasteClipboardText(item.content)
+            showClipboardPanel = false
+          },
+          onTogglePin = { item ->
+            performHaptic()
+            onTogglePinClipboard(item)
+          },
+          onDeleteItem = { id ->
+            performHaptic()
+            onDeleteClipboard(id)
+          },
+          onClearUnpinned = {
+            performHaptic()
+            onClearClipboard()
+          },
+          onDismiss = { showClipboardPanel = false },
         )
       }
 
@@ -234,10 +278,8 @@ fun NuhKeyboardView(
                   isShifted = uiState.shifted,
                   showHints = preferences.showLatinHints,
                   metrics = metrics,
-                  onTap = {
-                    performHaptic()
-                    controller.onKeyPressed(key)
-                  },
+                  onPressHaptic = { isRepeat -> performHaptic(isRepeat = isRepeat) },
+                  onTap = { controller.onKeyPressed(key) },
                   onLongPress = {
                     performHaptic()
                     controller.onLongPressKey(key)
@@ -268,10 +310,8 @@ fun NuhKeyboardView(
                   isShifted = uiState.shifted,
                   showHints = preferences.showLatinHints,
                   metrics = metrics,
-                  onTap = {
-                    performHaptic()
-                    controller.onKeyPressed(key)
-                  },
+                  onPressHaptic = { isRepeat -> performHaptic(isRepeat = isRepeat) },
+                  onTap = { controller.onKeyPressed(key) },
                   onLongPress = {
                     performHaptic()
                     controller.onLongPressKey(key)
@@ -315,10 +355,8 @@ fun NuhKeyboardView(
                 isShifted = uiState.shifted,
                 showHints = preferences.showLatinHints,
                 metrics = metrics,
-                onTap = {
-                  performHaptic()
-                  controller.onKeyPressed(key)
-                },
+                onPressHaptic = { isRepeat -> performHaptic(isRepeat = isRepeat) },
+                onTap = { controller.onKeyPressed(key) },
                 onLongPress = {
                   performHaptic()
                   controller.onLongPressKey(key)
@@ -343,21 +381,24 @@ private fun KeyboardTopToolbar(
   metrics: KeyboardLayoutMetrics,
   currentTextSize: TextSizePreset,
   isTextSizeMenuOpen: Boolean,
+  isClipboardOpen: Boolean,
+  clipboardCount: Int,
   wordPredictionsEnabled: Boolean,
   onPredictionSelected: (WordPrediction) -> Unit,
   onPhraseSelected: (String) -> Unit,
   onToggleSplit: () -> Unit,
+  onToggleClipboard: () -> Unit,
   onToggleTextSizeMenu: () -> Unit,
   onToggleLanguage: () -> Unit,
   onOpenSettings: () -> Unit,
 ) {
-
+  val theme = LocalNuhTheme.current
   Row(
     modifier = Modifier
       .fillMaxWidth()
       .height(40.dp)
       .clip(RoundedCornerShape(10.dp))
-      .background(KeySurfaceSpecial)
+      .background(theme.keySurfaceSpecial)
       .padding(horizontal = 6.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
@@ -368,16 +409,25 @@ private fun KeyboardTopToolbar(
     ) {
       if (wordPredictionsEnabled && uiState.predictions.isNotEmpty()) {
         items(uiState.predictions, key = { it.word }) { prediction ->
-          val highlightLearned = prediction.isUserLearned
+          val highlightAutoCorrect = prediction.isAutoCorrection
+          val highlightLearned = prediction.isUserLearned || highlightAutoCorrect
           Box(
             modifier = Modifier
               .clip(RoundedCornerShape(8.dp))
               .background(
-                if (highlightLearned) KeyAccentCyan.copy(alpha = 0.14f) else ObsidianSurfaceElevated,
+                when {
+                  highlightAutoCorrect -> theme.accentColor.copy(alpha = 0.22f)
+                  highlightLearned -> theme.accentColor.copy(alpha = 0.14f)
+                  else -> theme.studioSurfaceElevated
+                },
               )
               .border(
                 width = 1.dp,
-                color = if (highlightLearned) KeyAccentCyan.copy(alpha = 0.45f) else ObsidianCardBorder,
+                color = when {
+                  highlightAutoCorrect -> theme.accentColor
+                  highlightLearned -> theme.accentColor.copy(alpha = 0.45f)
+                  else -> theme.studioBorder
+                },
                 shape = RoundedCornerShape(8.dp),
               )
               .clickable { onPredictionSelected(prediction) }
@@ -389,17 +439,25 @@ private fun KeyboardTopToolbar(
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-              if (highlightLearned) {
+              if (highlightAutoCorrect) {
+                Text(
+                  text = "✓",
+                  color = theme.accentColor,
+                  fontFamily = SpaceGroteskFontFamily,
+                  fontWeight = FontWeight.Bold,
+                  fontSize = 11.sp,
+                )
+              } else if (highlightLearned) {
                 Box(
                   modifier = Modifier
                     .size(5.dp)
                     .clip(CircleShape)
-                    .background(KeyAccentCyan),
+                    .background(theme.accentColor),
                 )
               }
               Text(
                 text = prediction.word,
-                color = if (highlightLearned) KeyAccentCyan else KeyTextPrimary,
+                color = if (highlightLearned) theme.accentColor else theme.keyTextPrimary,
                 fontFamily = NotoEthiopicFontFamily,
                 fontWeight = if (highlightLearned) FontWeight.SemiBold else FontWeight.Normal,
                 fontSize = metrics.predictionTextSizeSp,
@@ -413,14 +471,14 @@ private fun KeyboardTopToolbar(
           Box(
             modifier = Modifier
               .clip(RoundedCornerShape(8.dp))
-              .background(ObsidianSurfaceElevated)
+              .background(theme.studioSurfaceElevated)
               .clickable { onPhraseSelected(phrase) }
               .padding(horizontal = 10.dp, vertical = 5.dp),
             contentAlignment = Alignment.Center,
           ) {
             Text(
               text = phrase,
-              color = KeyTextHint,
+              color = theme.keyTextHint,
               fontFamily = NotoEthiopicFontFamily,
               fontSize = metrics.predictionTextSizeSp,
             )
@@ -429,20 +487,20 @@ private fun KeyboardTopToolbar(
       }
     }
 
-    Spacer(modifier = Modifier.width(6.dp))
+    Spacer(modifier = Modifier.width(4.dp))
 
     Box(
       modifier = Modifier
         .clip(RoundedCornerShape(8.dp))
-        .background(if (metrics.isSplitMode) KeyAccentCyan.copy(alpha = 0.16f) else ObsidianSurfaceElevated)
+        .background(if (metrics.isSplitMode) theme.accentColor.copy(alpha = 0.16f) else theme.studioSurfaceElevated)
         .border(
           width = 1.dp,
-          color = if (metrics.isSplitMode) KeyAccentCyan.copy(alpha = 0.6f) else ObsidianCardBorder,
+          color = if (metrics.isSplitMode) theme.accentColor.copy(alpha = 0.6f) else theme.studioBorder,
           shape = RoundedCornerShape(8.dp),
         )
         .clickable(onClick = onToggleSplit)
         .testTag("keyboard_split_toggle_button")
-        .padding(horizontal = 7.dp, vertical = 5.dp),
+        .padding(horizontal = 6.dp, vertical = 5.dp),
       contentAlignment = Alignment.Center,
     ) {
       Row(
@@ -452,15 +510,15 @@ private fun KeyboardTopToolbar(
         Icon(
           imageVector = if (metrics.isSplitMode) Icons.Rounded.VerticalSplit else Icons.Rounded.Keyboard,
           contentDescription = stringResource(R.string.split_toggle_cd),
-          tint = if (metrics.isSplitMode) KeyAccentCyan else KeyTextHint,
-          modifier = Modifier.size(15.dp),
+          tint = if (metrics.isSplitMode) theme.accentColor else theme.keyTextHint,
+          modifier = Modifier.size(14.dp),
         )
         Text(
           text = if (metrics.isSplitMode) "SPLIT" else "STD",
-          color = if (metrics.isSplitMode) KeyAccentCyan else KeyTextHint,
+          color = if (metrics.isSplitMode) theme.accentColor else theme.keyTextHint,
           fontFamily = SpaceGroteskFontFamily,
           fontWeight = FontWeight.Bold,
-          fontSize = 10.sp,
+          fontSize = 9.5.sp,
         )
       }
     }
@@ -470,33 +528,71 @@ private fun KeyboardTopToolbar(
     Box(
       modifier = Modifier
         .clip(RoundedCornerShape(8.dp))
-        .background(if (isTextSizeMenuOpen) KeyAccentCyan.copy(alpha = 0.16f) else ObsidianSurfaceElevated)
+        .background(if (isClipboardOpen) theme.accentColor.copy(alpha = 0.18f) else theme.studioSurfaceElevated)
         .border(
           width = 1.dp,
-          color = if (isTextSizeMenuOpen) KeyAccentCyan.copy(alpha = 0.6f) else ObsidianCardBorder,
+          color = if (isClipboardOpen) theme.accentColor.copy(alpha = 0.7f) else theme.studioBorder,
           shape = RoundedCornerShape(8.dp),
         )
-        .clickable(onClick = onToggleTextSizeMenu)
-        .testTag("keyboard_text_size_button")
-        .padding(horizontal = 7.dp, vertical = 5.dp),
+        .clickable(onClick = onToggleClipboard)
+        .testTag("keyboard_clipboard_button")
+        .padding(horizontal = 6.dp, vertical = 5.dp),
       contentAlignment = Alignment.Center,
     ) {
       Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.ContentPaste,
+          contentDescription = stringResource(R.string.clipboard_cd),
+          tint = if (isClipboardOpen || clipboardCount > 0) theme.accentColor else theme.keyTextHint,
+          modifier = Modifier.size(14.dp),
+        )
+        if (clipboardCount > 0) {
+          Text(
+            text = clipboardCount.toString(),
+            color = if (isClipboardOpen) theme.accentColor else theme.keyTextPrimary,
+            fontFamily = SpaceGroteskFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 9.5.sp,
+          )
+        }
+      }
+    }
+
+    Spacer(modifier = Modifier.width(4.dp))
+
+    Box(
+      modifier = Modifier
+        .clip(RoundedCornerShape(8.dp))
+        .background(if (isTextSizeMenuOpen) theme.accentColor.copy(alpha = 0.16f) else theme.studioSurfaceElevated)
+        .border(
+          width = 1.dp,
+          color = if (isTextSizeMenuOpen) theme.accentColor.copy(alpha = 0.6f) else theme.studioBorder,
+          shape = RoundedCornerShape(8.dp),
+        )
+        .clickable(onClick = onToggleTextSizeMenu)
+        .testTag("keyboard_text_size_button")
+        .padding(horizontal = 6.dp, vertical = 5.dp),
+      contentAlignment = Alignment.Center,
+    ) {
+      Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
       ) {
         Icon(
           imageVector = Icons.Rounded.FormatSize,
           contentDescription = stringResource(R.string.text_size_cd),
-          tint = KeyAccentCyan,
+          tint = theme.accentColor,
           modifier = Modifier.size(14.dp),
         )
         Text(
           text = currentTextSize.shortLabel,
-          color = if (isTextSizeMenuOpen) KeyAccentCyan else KeyTextPrimary,
+          color = if (isTextSizeMenuOpen) theme.accentColor else theme.keyTextPrimary,
           fontFamily = SpaceGroteskFontFamily,
           fontWeight = FontWeight.Bold,
-          fontSize = 10.sp,
+          fontSize = 9.5.sp,
         )
       }
     }
@@ -506,15 +602,15 @@ private fun KeyboardTopToolbar(
     Box(
       modifier = Modifier
         .clip(RoundedCornerShape(8.dp))
-        .background(ObsidianSurfaceElevated)
+        .background(theme.studioSurfaceElevated)
         .clickable(onClick = onToggleLanguage)
         .testTag("toolbar_lang_badge")
-        .padding(horizontal = 8.dp, vertical = 5.dp),
+        .padding(horizontal = 7.dp, vertical = 5.dp),
       contentAlignment = Alignment.Center,
     ) {
       Text(
         text = if (uiState.mode == KeyboardMode.ENGLISH) "EN" else "አማ",
-        color = KeyVowelBlue,
+        color = theme.keyVowelAccent,
         fontFamily = NotoEthiopicFontFamily,
         fontWeight = FontWeight.Bold,
         fontSize = 11.sp,
@@ -524,15 +620,173 @@ private fun KeyboardTopToolbar(
     IconButton(
       onClick = onOpenSettings,
       modifier = Modifier
-        .size(34.dp)
+        .size(30.dp)
         .testTag("keyboard_settings_button"),
     ) {
       Icon(
         imageVector = Icons.Rounded.Settings,
         contentDescription = stringResource(R.string.settings_cd),
-        tint = KeyTextHint,
-        modifier = Modifier.size(18.dp),
+        tint = theme.keyTextHint,
+        modifier = Modifier.size(17.dp),
       )
+    }
+  }
+}
+
+@Composable
+private fun ClipboardManagerPanel(
+  items: List<ClipboardItemEntity>,
+  onPasteItem: (ClipboardItemEntity) -> Unit,
+  onTogglePin: (ClipboardItemEntity) -> Unit,
+  onDeleteItem: (Long) -> Unit,
+  onClearUnpinned: () -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val theme = LocalNuhTheme.current
+  Surface(
+    color = theme.studioSurfaceElevated,
+    shape = RoundedCornerShape(12.dp),
+    border = androidx.compose.foundation.BorderStroke(1.dp, theme.accentColor.copy(alpha = 0.45f)),
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("keyboard_clipboard_panel"),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 10.dp, vertical = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Rounded.ContentPaste,
+            contentDescription = stringResource(R.string.clipboard_cd),
+            tint = theme.accentColor,
+            modifier = Modifier.size(16.dp),
+          )
+          Text(
+            text = "Clipboard (${items.size})",
+            color = theme.keyTextPrimary,
+            fontFamily = SpaceGroteskFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 12.sp,
+          )
+        }
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          if (items.any { !it.isPinned }) {
+            Box(
+              modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(theme.keySurfaceSpecial)
+                .border(1.dp, theme.studioBorder, RoundedCornerShape(6.dp))
+                .clickable(onClick = onClearUnpinned)
+                .testTag("clipboard_clear_button")
+                .padding(horizontal = 8.dp, vertical = 3.dp),
+            ) {
+              Text(
+                text = "Clear",
+                color = theme.statusWarning,
+                fontFamily = SpaceGroteskFontFamily,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 10.5.sp,
+              )
+            }
+          }
+          IconButton(
+            onClick = onDismiss,
+            modifier = Modifier.size(26.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Close,
+              contentDescription = "Close clipboard",
+              tint = theme.keyTextHint,
+              modifier = Modifier.size(16.dp),
+            )
+          }
+        }
+      }
+
+      if (items.isEmpty()) {
+        Text(
+          text = "No copied items yet. Copy text from the pad or any app to quick-paste it here.",
+          color = theme.keyTextHint,
+          fontFamily = SpaceGroteskFontFamily,
+          fontSize = 11.5.sp,
+          modifier = Modifier.padding(vertical = 6.dp),
+        )
+      } else {
+        LazyColumn(
+          modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(max = 148.dp),
+          verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+          items(items, key = { it.id }) { item ->
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(8.dp))
+                .background(theme.keySurfaceDefault)
+                .border(
+                  width = 1.dp,
+                  color = if (item.isPinned) theme.accentColor.copy(alpha = 0.55f) else theme.studioBorder,
+                  shape = RoundedCornerShape(8.dp),
+                )
+                .clickable { onPasteItem(item) }
+                .testTag("clipboard_item_${item.id}")
+                .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+              verticalAlignment = Alignment.CenterVertically,
+            ) {
+              Text(
+                text = item.content.replace('\n', ' '),
+                color = theme.keyTextPrimary,
+                fontFamily = NotoEthiopicFontFamily,
+                fontSize = 13.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+              )
+              IconButton(
+                onClick = { onTogglePin(item) },
+                modifier = Modifier
+                  .size(28.dp)
+                  .testTag("clipboard_pin_${item.id}"),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.PushPin,
+                  contentDescription = if (item.isPinned) "Unpin clip" else "Pin clip",
+                  tint = if (item.isPinned) theme.accentColor else theme.keyTextHint,
+                  modifier = Modifier.size(15.dp),
+                )
+              }
+              IconButton(
+                onClick = { onDeleteItem(item.id) },
+                modifier = Modifier
+                  .size(28.dp)
+                  .testTag("clipboard_delete_${item.id}"),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.DeleteOutline,
+                  contentDescription = "Delete clip",
+                  tint = theme.keyTextHint,
+                  modifier = Modifier.size(15.dp),
+                )
+              }
+            }
+          }
+        }
+      }
     }
   }
 }
@@ -543,10 +797,11 @@ private fun TextSizeMenuStrip(
   onSelectTextSize: (TextSizePreset) -> Unit,
   onDismiss: () -> Unit,
 ) {
+  val theme = LocalNuhTheme.current
   Surface(
-    color = ObsidianSurfaceElevated,
+    color = theme.studioSurfaceElevated,
     shape = RoundedCornerShape(10.dp),
-    border = androidx.compose.foundation.BorderStroke(1.dp, KeyAccentCyan.copy(alpha = 0.45f)),
+    border = androidx.compose.foundation.BorderStroke(1.dp, theme.accentColor.copy(alpha = 0.45f)),
     modifier = Modifier
       .fillMaxWidth()
       .testTag("keyboard_text_size_menu"),
@@ -561,7 +816,7 @@ private fun TextSizeMenuStrip(
       Icon(
         imageVector = Icons.Rounded.FormatSize,
         contentDescription = stringResource(R.string.text_size_cd),
-        tint = KeyAccentCyan,
+        tint = theme.accentColor,
         modifier = Modifier.size(16.dp),
       )
       TextSizePreset.entries.forEach { preset ->
@@ -570,10 +825,10 @@ private fun TextSizeMenuStrip(
           modifier = Modifier
             .weight(1f)
             .clip(RoundedCornerShape(8.dp))
-            .background(if (selected) KeyAccentCyan else KeySurfaceSpecial)
+            .background(if (selected) theme.accentColor else theme.keySurfaceSpecial)
             .border(
               width = 1.dp,
-              color = if (selected) KeyAccentCyan else ObsidianCardBorder,
+              color = if (selected) theme.accentColor else theme.studioBorder,
               shape = RoundedCornerShape(8.dp),
             )
             .clickable { onSelectTextSize(preset) }
@@ -587,14 +842,14 @@ private fun TextSizeMenuStrip(
           ) {
             Text(
               text = preset.shortLabel,
-              color = if (selected) Color(0xFF061523) else KeyTextPrimary,
+              color = if (selected) theme.onAccentColor else theme.keyTextPrimary,
               fontFamily = SpaceGroteskFontFamily,
               fontWeight = FontWeight.Bold,
               fontSize = 11.sp,
             )
             Text(
               text = "ሀ",
-              color = if (selected) Color(0xFF061523) else KeyVowelBlue,
+              color = if (selected) theme.onAccentColor else theme.keyVowelAccent,
               fontFamily = NotoEthiopicFontFamily,
               fontWeight = FontWeight.SemiBold,
               fontSize = (12f * preset.keyScale).sp,
@@ -609,7 +864,7 @@ private fun TextSizeMenuStrip(
         Icon(
           imageVector = Icons.Rounded.Close,
           contentDescription = null,
-          tint = KeyTextHint,
+          tint = theme.keyTextHint,
           modifier = Modifier.size(16.dp),
         )
       }
@@ -624,12 +879,13 @@ private fun FidelOrdersStrip(
   metrics: KeyboardLayoutMetrics,
   onOrderSelected: (String) -> Unit,
 ) {
+  val theme = LocalNuhTheme.current
   LazyRow(
     modifier = Modifier
       .fillMaxWidth()
       .height(34.dp)
       .clip(RoundedCornerShape(8.dp))
-      .background(KeySurfaceSpecial.copy(alpha = 0.85f))
+      .background(theme.keySurfaceSpecial.copy(alpha = 0.85f))
       .padding(horizontal = 6.dp),
     horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
     verticalAlignment = Alignment.CenterVertically,
@@ -639,10 +895,10 @@ private fun FidelOrdersStrip(
       Box(
         modifier = Modifier
           .clip(RoundedCornerShape(7.dp))
-          .background(if (isSelected) KeyAccentCyan else ObsidianSurfaceElevated)
+          .background(if (isSelected) theme.accentColor else theme.studioSurfaceElevated)
           .border(
             width = 1.dp,
-            color = if (isSelected) KeyAccentCyan else ObsidianCardBorder,
+            color = if (isSelected) theme.accentColor else theme.studioBorder,
             shape = RoundedCornerShape(7.dp),
           )
           .clickable { onOrderSelected(glyph) }
@@ -651,7 +907,7 @@ private fun FidelOrdersStrip(
       ) {
         Text(
           text = glyph,
-          color = if (isSelected) Color(0xFF061523) else KeyVowelBlue,
+          color = if (isSelected) theme.onAccentColor else theme.keyVowelAccent,
           fontFamily = NotoEthiopicFontFamily,
           fontWeight = FontWeight.SemiBold,
           fontSize = metrics.predictionTextSizeSp * 1.1f,
@@ -667,13 +923,14 @@ private fun LongPressOrdersPopup(
   onSelect: (String) -> Unit,
   onDismiss: () -> Unit,
 ) {
+  val theme = LocalNuhTheme.current
   Surface(
-    color = ObsidianSurfaceElevated,
+    color = theme.studioSurfaceElevated,
     shape = RoundedCornerShape(12.dp),
     tonalElevation = 8.dp,
     modifier = Modifier
       .fillMaxWidth()
-      .border(1.dp, KeyAccentCyan.copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
+      .border(1.dp, theme.accentColor.copy(alpha = 0.45f), RoundedCornerShape(12.dp)),
   ) {
     Row(
       modifier = Modifier
@@ -689,14 +946,14 @@ private fun LongPressOrdersPopup(
           Box(
             modifier = Modifier
               .clip(RoundedCornerShape(8.dp))
-              .background(KeySurfaceDefault)
+              .background(theme.keySurfaceDefault)
               .clickable { onSelect(option) }
               .padding(horizontal = 12.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,
           ) {
             Text(
               text = option,
-              color = KeyTextPrimary,
+              color = theme.keyTextPrimary,
               fontFamily = NotoEthiopicFontFamily,
               fontSize = 18.sp,
               fontWeight = FontWeight.Medium,
@@ -711,7 +968,7 @@ private fun LongPressOrdersPopup(
         Icon(
           imageVector = Icons.Rounded.Close,
           contentDescription = "Close popup",
-          tint = KeyTextHint,
+          tint = theme.keyTextHint,
           modifier = Modifier.size(16.dp),
         )
       }
@@ -725,6 +982,7 @@ private fun SplitHingeDivider(
   heightDp: androidx.compose.ui.unit.Dp,
   showGlowIndicator: Boolean,
 ) {
+  val theme = LocalNuhTheme.current
   Box(
     modifier = Modifier
       .width(widthDp)
@@ -739,7 +997,7 @@ private fun SplitHingeDivider(
           Brush.verticalGradient(
             listOf(
               Color.Transparent,
-              if (showGlowIndicator) KeyAccentCyan.copy(alpha = 0.55f) else KeyDividerHinge,
+              if (showGlowIndicator) theme.accentColor.copy(alpha = 0.55f) else theme.hingeDivider,
               Color.Transparent,
             ),
           ),
@@ -750,7 +1008,7 @@ private fun SplitHingeDivider(
         modifier = Modifier
           .size(6.dp)
           .clip(CircleShape)
-          .background(KeyAccentCyan.copy(alpha = 0.65f)),
+          .background(theme.accentColor.copy(alpha = 0.65f)),
       )
     }
   }
@@ -762,13 +1020,16 @@ private fun KeyboardKeyCap(
   isShifted: Boolean,
   showHints: Boolean,
   metrics: KeyboardLayoutMetrics,
+  onPressHaptic: (isRepeat: Boolean) -> Unit,
   onTap: () -> Unit,
   onLongPress: () -> Unit,
   onSpaceSwipeLanguage: () -> Unit,
   modifier: Modifier = Modifier,
 ) {
+  val theme = LocalNuhTheme.current
   var isPressed by remember { mutableStateOf(false) }
   val coroutineScope = rememberCoroutineScope()
+  val currentOnPressHaptic by rememberUpdatedState(onPressHaptic)
   val currentOnTap by rememberUpdatedState(onTap)
   val currentOnLongPress by rememberUpdatedState(onLongPress)
   val currentOnSpaceSwipe by rememberUpdatedState(onSpaceSwipeLanguage)
@@ -776,20 +1037,20 @@ private fun KeyboardKeyCap(
   val currentKind by rememberUpdatedState(key.kind)
 
   val bgColor = when {
-    isPressed -> KeySurfacePressed
-    key.kind == KeyKind.SHIFT && isShifted -> KeySurfaceActiveShift
-    key.kind == KeyKind.ENTER -> KeySurfaceEnter
+    isPressed -> theme.keySurfacePressed
+    key.kind == KeyKind.SHIFT && isShifted -> theme.keySurfaceActiveShift
+    key.kind == KeyKind.ENTER -> theme.keySurfaceEnter
     key.kind == KeyKind.SHIFT ||
       key.kind == KeyKind.BACKSPACE ||
       key.kind == KeyKind.SYMBOLS_TOGGLE ||
-      key.kind == KeyKind.LANGUAGE_SWITCH -> KeySurfaceSpecial
-    else -> KeySurfaceDefault
+      key.kind == KeyKind.LANGUAGE_SWITCH -> theme.keySurfaceSpecial
+    else -> theme.keySurfaceDefault
   }
 
   val textColor = when {
-    key.kind == KeyKind.SHIFT && isShifted -> Color(0xFF061523)
-    key.kind == KeyKind.VOWEL_MODIFIER || key.kind == KeyKind.PUNCTUATION_BLUE -> KeyVowelBlue
-    else -> KeyTextPrimary
+    key.kind == KeyKind.SHIFT && isShifted -> theme.onAccentColor
+    key.kind == KeyKind.VOWEL_MODIFIER || key.kind == KeyKind.PUNCTUATION_BLUE -> theme.keyVowelAccent
+    else -> theme.keyTextPrimary
   }
 
   val spaceCd = if (key.kind == KeyKind.SPACE) stringResource(R.string.space_cd) else null
@@ -805,13 +1066,18 @@ private fun KeyboardKeyCap(
       .clip(RoundedCornerShape(8.dp))
       .background(bgColor)
       .border(
-        width = 0.5.dp,
-        color = if (isPressed) KeyAccentCyan.copy(alpha = 0.35f) else Color.White.copy(alpha = 0.06f),
+        width = if (theme.isLight) 0.8.dp else 0.5.dp,
+        color = when {
+          isPressed -> theme.accentColor.copy(alpha = 0.55f)
+          theme.isLight -> theme.studioBorder.copy(alpha = 0.85f)
+          else -> Color.White.copy(alpha = 0.08f)
+        },
         shape = RoundedCornerShape(8.dp),
       )
       .semantics {
         if (spaceCd != null) contentDescription = spaceCd
         onClick {
+          currentOnPressHaptic(false)
           currentOnTap()
           true
         }
@@ -821,6 +1087,7 @@ private fun KeyboardKeyCap(
         awaitEachGesture {
           val down = awaitFirstDown(requireUnconsumed = false)
           isPressed = true
+          currentOnPressHaptic(false)
 
           try {
             when (currentKind) {
@@ -831,6 +1098,7 @@ private fun KeyboardKeyCap(
                   delay(290L)
                   var repeatCount = 0
                   while (true) {
+                    currentOnPressHaptic(true)
                     currentOnTap()
                     repeatCount++
                     delay(if (repeatCount > 10) 28L else 46L)
@@ -905,7 +1173,7 @@ private fun KeyboardKeyCap(
     if (showHints && key.secondaryHintTopLeft != null) {
       Text(
         text = key.secondaryHintTopLeft,
-        color = KeyTextHint,
+        color = theme.keyTextHint,
         fontSize = metrics.hintTextSizeSp,
         modifier = Modifier
           .align(Alignment.TopStart)
@@ -916,7 +1184,7 @@ private fun KeyboardKeyCap(
     if (showHints && key.hintLabel != null) {
       Text(
         text = key.hintLabel,
-        color = KeyTextHint,
+        color = theme.keyTextHint,
         fontFamily = SpaceGroteskFontFamily,
         fontSize = metrics.hintTextSizeSp,
         maxLines = 1,
@@ -953,7 +1221,7 @@ private fun KeyboardKeyCap(
         Icon(
           imageVector = Icons.AutoMirrored.Rounded.KeyboardReturn,
           contentDescription = stringResource(R.string.enter_cd),
-          tint = KeyAccentCyan,
+          tint = theme.accentColor,
           modifier = Modifier
             .align(Alignment.Center)
             .size(21.dp),
@@ -963,7 +1231,7 @@ private fun KeyboardKeyCap(
       KeyKind.SPACE -> {
         Text(
           text = key.primaryLabel,
-          color = KeyTextHint,
+          color = theme.keyTextHint,
           fontFamily = NotoEthiopicFontFamily,
           fontSize = 13.sp,
           maxLines = 1,
@@ -990,7 +1258,7 @@ private fun KeyboardKeyCap(
       KeyKind.SYMBOLS_TOGGLE -> {
         Text(
           text = key.primaryLabel,
-          color = KeyTextPrimary,
+          color = theme.keyTextPrimary,
           fontFamily = NotoEthiopicFontFamily,
           fontSize = 14.sp,
           fontWeight = FontWeight.Medium,

@@ -8,6 +8,7 @@ data class WordPrediction(
   val isUserLearned: Boolean,
   val userFrequency: Int,
   val isNextWord: Boolean = false,
+  val isAutoCorrection: Boolean = false,
 )
 
 data class WordStats(
@@ -196,11 +197,38 @@ class WordPredictionEngine {
     }
   }
 
+  fun hasExactWord(word: String, language: String): Boolean {
+    val langMap = wordsByLang[language] ?: return false
+    val clean = cleanWord(word)
+    if (clean.isEmpty()) return false
+    return langMap.containsKey(normalizeKey(clean, language))
+  }
+
+  fun findBestAutoCorrection(
+    word: String,
+    previousWord: String?,
+    language: String,
+    nowMs: Long = System.currentTimeMillis(),
+  ): WordPrediction? {
+    val clean = cleanWord(word)
+    if (clean.codePointCount(0, clean.length) < 2) return null
+    if (hasExactWord(clean, language)) return null
+    return predict(
+      prefix = clean,
+      previousWord = previousWord,
+      language = language,
+      limit = 6,
+      autoCorrectEnabled = true,
+      nowMs = nowMs,
+    ).firstOrNull { it.isAutoCorrection }
+  }
+
   fun predict(
     prefix: String,
     previousWord: String?,
     language: String,
     limit: Int = 6,
+    autoCorrectEnabled: Boolean = true,
     nowMs: Long = System.currentTimeMillis(),
   ): List<WordPrediction> {
     val langMap = wordsByLang[language] ?: return emptyList()
@@ -250,6 +278,7 @@ class WordPredictionEngine {
     }
 
     val normalizedPrefix = normalizeKey(prefix, language)
+    val isExactDictionaryWord = langMap.containsKey(normalizedPrefix)
 
     // Tier 1: Exact prefix match
     val exactMatches = langMap.values
@@ -310,7 +339,198 @@ class WordPredictionEngine {
       }
     }
 
+    // Tier 3: Dictionary-backed fuzzy auto-correction when current buffer is not an exact dictionary word
+    val prefixCodePoints = prefix.codePointCount(0, prefix.length)
+    if (autoCorrectEnabled && !isExactDictionaryWord && prefixCodePoints >= 2) {
+      val fuzzyCandidates = findFuzzyCorrectionCandidates(
+        input = normalizedPrefix,
+        language = language,
+        langMap = langMap,
+        bigramNextCounts = bigramNextCounts,
+        nowMs = nowMs,
+        maxResults = 3,
+      )
+
+      if (fuzzyCandidates.isNotEmpty()) {
+        val prioritized = LinkedHashMap<String, WordPrediction>()
+
+        if (exactMatches.isEmpty()) {
+          fuzzyCandidates.forEachIndexed { idx, candidate ->
+            val casedWord = matchInputCase(prefix, candidate.stats.word, language)
+            prioritized[casedWord] = WordPrediction(
+              word = casedWord,
+              isUserLearned = candidate.stats.isUserLearned,
+              userFrequency = candidate.stats.userFrequency,
+              isNextWord = (bigramNextCounts?.get(candidate.stats.word) ?: 0) > 0,
+              isAutoCorrection = idx == 0,
+            )
+          }
+          collected.values.forEach { existing ->
+            if (!prioritized.containsKey(existing.word)) {
+              prioritized[existing.word] = existing
+            }
+          }
+        } else {
+          collected.values.forEach { existing ->
+            prioritized[existing.word] = existing
+          }
+          fuzzyCandidates.forEach { candidate ->
+            val casedWord = matchInputCase(prefix, candidate.stats.word, language)
+            if (!prioritized.containsKey(casedWord)) {
+              prioritized[casedWord] = WordPrediction(
+                word = casedWord,
+                isUserLearned = candidate.stats.isUserLearned,
+                userFrequency = candidate.stats.userFrequency,
+                isNextWord = (bigramNextCounts?.get(candidate.stats.word) ?: 0) > 0,
+                isAutoCorrection = false,
+              )
+            }
+          }
+        }
+
+        return prioritized.values.take(limit)
+      }
+    }
+
     return collected.values.take(limit)
+  }
+
+  private fun matchInputCase(input: String, suggestion: String, language: String): String {
+    if (language != LANG_ENGLISH || input.isEmpty() || suggestion.isEmpty()) return suggestion
+    val letters = input.filter { it.isLetter() }
+    if (letters.isEmpty()) return suggestion
+    return when {
+      letters.length >= 2 && letters.all { it.isUpperCase() } -> suggestion.uppercase()
+      input.first().isUpperCase() ->
+        suggestion.replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase() else ch.toString() }
+      else -> suggestion
+    }
+  }
+
+  private data class FuzzyCandidate(
+    val stats: WordStats,
+    val distance: Float,
+    val rankScore: Float,
+  )
+
+  private fun findFuzzyCorrectionCandidates(
+    input: String,
+    language: String,
+    langMap: ConcurrentHashMap<String, WordStats>,
+    bigramNextCounts: ConcurrentHashMap<String, Int>?,
+    nowMs: Long,
+    maxResults: Int,
+  ): List<FuzzyCandidate> {
+    val inputPoints = toCodePointList(input)
+    val inputLen = inputPoints.size
+    val maxDistance = when {
+      language == LANG_AMHARIC && inputLen <= 3 -> 1.15f
+      language == LANG_AMHARIC -> 1.9f
+      inputLen <= 4 -> 1.05f
+      else -> 2.05f
+    }
+
+    val candidates = mutableListOf<FuzzyCandidate>()
+    for (stats in langMap.values) {
+      val candidateKey = normalizeKey(stats.word, language)
+      if (candidateKey == input) continue
+      val candPoints = toCodePointList(candidateKey)
+      if (kotlin.math.abs(candPoints.size - inputLen) > 2) continue
+
+      val dist = if (language == LANG_AMHARIC) {
+        amharicWeightedDistance(inputPoints, candPoints)
+      } else {
+        damerauLevenshteinDistance(inputPoints, candPoints).toFloat()
+      }
+
+      if (dist <= maxDistance) {
+        val bgCount = bigramNextCounts?.get(stats.word) ?: 0
+        val basePlusUser = scoreStats(stats, bigramBoost = bgCount * 3_500L, nowMs = nowMs).toFloat()
+        val sameFirstCharBonus = if (candPoints.firstOrNull() == inputPoints.firstOrNull()) 600f else 0f
+        val distancePenalty = dist * 4_200f
+        val rankScore = basePlusUser + sameFirstCharBonus - distancePenalty
+        candidates += FuzzyCandidate(stats = stats, distance = dist, rankScore = rankScore)
+      }
+    }
+
+    return candidates
+      .sortedWith(compareBy<FuzzyCandidate> { it.distance }.thenByDescending { it.rankScore })
+      .take(maxResults)
+  }
+
+  private fun toCodePointList(text: String): List<Int> {
+    val list = ArrayList<Int>(text.length)
+    var i = 0
+    while (i < text.length) {
+      val cp = text.codePointAt(i)
+      list.add(cp)
+      i += Character.charCount(cp)
+    }
+    return list
+  }
+
+  private fun damerauLevenshteinDistance(a: List<Int>, b: List<Int>): Int {
+    val n = a.size
+    val m = b.size
+    if (n == 0) return m
+    if (m == 0) return n
+
+    val dp = Array(n + 1) { IntArray(m + 1) }
+    for (i in 0..n) dp[i][0] = i
+    for (j in 0..m) dp[0][j] = j
+
+    for (i in 1..n) {
+      for (j in 1..m) {
+        val cost = if (a[i - 1] == b[j - 1]) 0 else 1
+        var best = minOf(
+          dp[i - 1][j] + 1,
+          dp[i][j - 1] + 1,
+          dp[i - 1][j - 1] + cost,
+        )
+        if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) {
+          best = minOf(best, dp[i - 2][j - 2] + 1)
+        }
+        dp[i][j] = best
+      }
+    }
+    return dp[n][m]
+  }
+
+  private fun amharicWeightedDistance(a: List<Int>, b: List<Int>): Float {
+    val n = a.size
+    val m = b.size
+    if (n == 0) return m.toFloat()
+    if (m == 0) return n.toFloat()
+
+    val dp = Array(n + 1) { FloatArray(m + 1) }
+    for (i in 0..n) dp[i][0] = i.toFloat()
+    for (j in 0..m) dp[0][j] = j.toFloat()
+
+    for (i in 1..n) {
+      for (j in 1..m) {
+        val subCost = when {
+          a[i - 1] == b[j - 1] -> 0f
+          sameFidelFamily(a[i - 1], b[j - 1]) -> 0.35f
+          else -> 1f
+        }
+        var best = minOf(
+          dp[i - 1][j] + 1f,
+          dp[i][j - 1] + 1f,
+          dp[i - 1][j - 1] + subCost,
+        )
+        if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) {
+          best = minOf(best, dp[i - 2][j - 2] + 1f)
+        }
+        dp[i][j] = best
+      }
+    }
+    return dp[n][m]
+  }
+
+  private fun sameFidelFamily(cpA: Int, cpB: Int): Boolean {
+    val famA = EthiopicPhoneticEngine.findFamilyByGlyph(String(Character.toChars(cpA)))
+    val famB = EthiopicPhoneticEngine.findFamilyByGlyph(String(Character.toChars(cpB)))
+    return famA != null && famB != null && famA.id == famB.id
   }
 
   private fun scoreStats(stats: WordStats, bigramBoost: Long, nowMs: Long): Long {
