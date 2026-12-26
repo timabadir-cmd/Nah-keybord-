@@ -1,5 +1,8 @@
 package com.example.ui
 
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -60,6 +63,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -119,8 +123,23 @@ fun NuhStudioScreen(
   val topLearnedWords by viewModel.topLearnedWords.collectAsStateWithLifecycle()
   val learnedWordCount by viewModel.learnedWordCount.collectAsStateWithLifecycle()
   val clipboardItems by viewModel.clipboardItems.collectAsStateWithLifecycle()
+  val speechState by viewModel.speechState.collectAsStateWithLifecycle()
+  val requestMicPermissionEvent by viewModel.requestMicPermissionEvent.collectAsStateWithLifecycle()
   val clipboardManager = LocalClipboardManager.current
   val theme = LocalNuhTheme.current
+
+  val micPermissionLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.RequestPermission(),
+  ) { granted ->
+    viewModel.onMicPermissionResult(granted)
+  }
+
+  LaunchedEffect(requestMicPermissionEvent) {
+    if (requestMicPermissionEvent) {
+      viewModel.consumeRequestMicPermissionEvent()
+      micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+    }
+  }
 
   Scaffold(
     containerColor = theme.studioBgMid,
@@ -243,6 +262,7 @@ fun NuhStudioScreen(
               controller = viewModel.keyboardController,
               preferences = prefs,
               clipboardItems = clipboardItems,
+              speechState = speechState,
               hasFoldingFeature = posture.hasFoldingFeature,
               detectedHingeWidthDp = posture.hingeWidthDp,
               onToggleSplitPreference = {
@@ -253,6 +273,12 @@ fun NuhStudioScreen(
               onTogglePinClipboard = viewModel::togglePinClipboardItem,
               onDeleteClipboard = viewModel::deleteClipboardItem,
               onClearClipboard = viewModel::clearClipboardHistory,
+              onToggleVoiceTyping = viewModel::toggleVoiceTyping,
+              onCancelVoiceTyping = viewModel::cancelVoiceTyping,
+              onSelectVoiceLanguage = viewModel::selectVoiceLanguage,
+              onRequestMicPermission = {
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+              },
               onOpenSettings = { viewModel.setShowSettingsSheet(true) },
               modifier = Modifier.fillMaxWidth(),
             )

@@ -1,18 +1,24 @@
 package com.example.ime
 
 import android.content.Intent
+import android.graphics.Color as AndroidColor
 import android.inputmethodservice.InputMethodService
+import android.os.Build
 import android.view.KeyEvent
 import android.view.View
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
-import androidx.compose.ui.unit.dp
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -36,6 +42,8 @@ import com.example.keyboard.RepositoryPredictionStore
 import com.example.keyboard.ResponsiveKeyboardLayoutManager
 import com.example.keyboard.SplitModePreference
 import com.example.prediction.PredictionRepository
+import com.example.speech.NuhSpeechRecognizerManager
+import com.example.ui.theme.LocalNuhTheme
 import com.example.ui.theme.NuhKeyboardTheme
 import kotlinx.coroutines.launch
 
@@ -61,6 +69,7 @@ class NuhInputMethodService :
   private lateinit var predictionRepository: PredictionRepository
   private lateinit var clipboardRepository: ClipboardRepository
   private lateinit var keyboardController: KeyboardController
+  private lateinit var speechRecognizerManager: NuhSpeechRecognizerManager
 
   private val imeTextTarget = object : KeyboardTextTarget {
     override fun commitText(text: String) {
@@ -133,6 +142,16 @@ class NuhInputMethodService :
       target = imeTextTarget,
       predictionStore = RepositoryPredictionStore(predictionRepository),
     )
+    speechRecognizerManager = NuhSpeechRecognizerManager(
+      context = this,
+      onFinalResult = { transcript ->
+        keyboardController.commitVoiceText(transcript)
+      },
+      onPermissionRequired = {
+        // An InputMethodService cannot show the runtime permission prompt directly;
+        // launch MainActivity with a flag so the user can grant RECORD_AUDIO in one tap.
+      },
+    )
 
     lifecycleScope.launch {
       predictionRepository.dictionaryVersion.collect {
@@ -151,29 +170,43 @@ class NuhInputMethodService :
     }
   }
 
+  private var currentInputComposeView: View? = null
+
   override fun onCreateInputView(): View {
-    window?.window?.decorView?.let { decor ->
-      decor.setViewTreeLifecycleOwner(this)
-      decor.setViewTreeViewModelStoreOwner(this)
-      decor.setViewTreeSavedStateRegistryOwner(this)
+    window?.window?.let { imeWindow ->
+      WindowCompat.setDecorFitsSystemWindows(imeWindow, true)
+      imeWindow.decorView.let { decor ->
+        decor.setViewTreeLifecycleOwner(this)
+        decor.setViewTreeViewModelStoreOwner(this)
+        decor.setViewTreeSavedStateRegistryOwner(this)
+      }
     }
 
     return ComposeView(this).apply {
+      currentInputComposeView = this
       setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
       setContent {
         val prefs by NuhPreferencesStore.state.collectAsStateWithLifecycle()
         val clipboardItems by clipboardRepository.recentClips.collectAsStateWithLifecycle()
+        val speechState by speechRecognizerManager.uiState.collectAsStateWithLifecycle()
         NuhKeyboardTheme(
           themeMode = prefs.themeMode,
           customAccentArgb = prefs.customAccentArgb,
           customKeyTintArgb = prefs.customKeyTintArgb,
           customDarkBase = prefs.customDarkBase,
         ) {
+          val theme = LocalNuhTheme.current
+          LaunchedEffect(theme.isLight, theme.keyboardBackdrop) {
+            setBackgroundColor(
+              if (theme.isLight) theme.keyboardBackdrop.toArgb() else AndroidColor.BLACK,
+            )
+          }
           val isUnfolded = ResponsiveKeyboardLayoutManager.isHardwareUnfoldedOrTablet(this@NuhInputMethodService)
           NuhKeyboardView(
             controller = keyboardController,
             preferences = prefs,
             clipboardItems = clipboardItems,
+            speechState = speechState,
             hasFoldingFeature = isUnfolded,
             detectedHingeWidthDp = if (isUnfolded) 72f else 0f,
             onToggleSplitPreference = {
@@ -192,19 +225,97 @@ class NuhInputMethodService :
             onTogglePinClipboard = { item -> clipboardRepository.togglePin(item) },
             onDeleteClipboard = { id -> clipboardRepository.deleteClip(id) },
             onClearClipboard = { clipboardRepository.clearUnpinned() },
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(bottom = 4.dp),
+            onToggleVoiceTyping = { speechRecognizerManager.toggleListening() },
+            onCancelVoiceTyping = { speechRecognizerManager.cancel() },
+            onSelectVoiceLanguage = { option -> speechRecognizerManager.selectLanguage(option) },
+            onRequestMicPermission = {
+              val intent = Intent(this@NuhInputMethodService, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                putExtra(MainActivity.EXTRA_REQUEST_MIC_PERMISSION, true)
+              }
+              startActivity(intent)
+            },
+            modifier = Modifier.fillMaxWidth(),
           )
         }
       }
+      applyBottomNavInset(this)
     }
   }
+
+  private fun applyBottomNavInset(view: View) {
+    ViewCompat.setOnApplyWindowInsetsListener(view) { v, insets ->
+      updateBottomNavPadding(v, insets)
+      insets
+    }
+    view.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+      updateBottomNavPadding(v, ViewCompat.getRootWindowInsets(v))
+    }
+    ViewCompat.requestApplyInsets(view)
+  }
+
+  private fun updateBottomNavPadding(view: View, insets: WindowInsetsCompat?) {
+    val rootInsets = ViewCompat.getRootWindowInsets(view)
+    val reportedInsetBottomPx = maxOf(
+      extractBottomSystemBarInsetPx(insets),
+      extractBottomSystemBarInsetPx(rootInsets),
+    )
+    val systemNavBarHeightPx = resolveSystemNavBarHeightPx()
+    val fullScreenHeightPx = resolveFullScreenHeightPx()
+    val locationOnScreen = IntArray(2)
+    view.getLocationOnScreen(locationOnScreen)
+    val viewBottomOnScreenPx = locationOnScreen[1] + view.height
+
+    val extraBottom = ImeBottomInsetCalculator.computeExtraBottomPaddingPx(
+      reportedInsetBottomPx = reportedInsetBottomPx,
+      systemNavBarHeightPx = systemNavBarHeightPx,
+      viewHeightPx = view.height,
+      viewBottomOnScreenPx = viewBottomOnScreenPx,
+      fullScreenHeightPx = fullScreenHeightPx,
+      bottomBufferPx = dp(4),
+      minFallbackPaddingPx = dp(6),
+    )
+    if (view.paddingBottom != extraBottom) {
+      view.setPadding(view.paddingLeft, view.paddingTop, view.paddingRight, extraBottom)
+    }
+  }
+
+  private fun extractBottomSystemBarInsetPx(insets: WindowInsetsCompat?): Int {
+    if (insets == null) return 0
+    return maxOf(
+      insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom,
+      insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars()).bottom,
+      insets.getInsets(WindowInsetsCompat.Type.mandatorySystemGestures()).bottom,
+      insets.getInsets(WindowInsetsCompat.Type.tappableElement()).bottom,
+    )
+  }
+
+  private fun resolveSystemNavBarHeightPx(): Int {
+    val frameId = resources.getIdentifier("navigation_bar_frame_height", "dimen", "android")
+    val barId = resources.getIdentifier("navigation_bar_height", "dimen", "android")
+    val framePx = if (frameId > 0) resources.getDimensionPixelSize(frameId) else 0
+    val barPx = if (barId > 0) resources.getDimensionPixelSize(barId) else 0
+    val measured = maxOf(framePx, barPx)
+    return if (measured > 0) measured.coerceIn(dp(44), dp(64)) else dp(48)
+  }
+
+  private fun resolveFullScreenHeightPx(): Int {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      getSystemService(WindowManager::class.java)?.maximumWindowMetrics?.bounds?.height()
+        ?: resources.displayMetrics.heightPixels
+    } else {
+      resources.displayMetrics.heightPixels
+    }
+  }
+
+  private fun dp(value: Int): Int =
+    (value * resources.displayMetrics.density).toInt()
 
   override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
     super.onStartInputView(info, restarting)
     NuhPreferencesStore.reload(this)
     clipboardRepository.syncFromSystemClipboard(this)
+    speechRecognizerManager.refreshAvailabilityAndPermission()
     val prefs = NuhPreferencesStore.state.value
     keyboardController.updatePredictionSettings(
       predictionsEnabled = prefs.wordPredictionsEnabled,
@@ -213,20 +324,44 @@ class NuhInputMethodService :
     )
     val before = currentInputConnection?.getTextBeforeCursor(64, 0)?.toString().orEmpty()
     keyboardController.syncContextFromTextBeforeCursor(before)
+    currentInputComposeView?.let { ViewCompat.requestApplyInsets(it) }
     lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
     lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
   }
 
   override fun onFinishInputView(finishingInput: Boolean) {
     super.onFinishInputView(finishingInput)
+    speechRecognizerManager.cancel()
     keyboardController.resetComposition()
     lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
     lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_STOP)
   }
 
   override fun onDestroy() {
+    currentInputComposeView = null
+    speechRecognizerManager.destroy()
     lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
     store.clear()
     super.onDestroy()
+  }
+}
+
+object ImeBottomInsetCalculator {
+  fun computeExtraBottomPaddingPx(
+    reportedInsetBottomPx: Int,
+    systemNavBarHeightPx: Int,
+    viewHeightPx: Int,
+    viewBottomOnScreenPx: Int,
+    fullScreenHeightPx: Int,
+    bottomBufferPx: Int,
+    minFallbackPaddingPx: Int,
+  ): Int {
+    val requiredBottomPx = maxOf(reportedInsetBottomPx, systemNavBarHeightPx)
+    if (viewHeightPx <= 0 || fullScreenHeightPx <= 0) {
+      return if (requiredBottomPx > 0) requiredBottomPx + bottomBufferPx else minFallbackPaddingPx
+    }
+    val alreadyClearedPx = (fullScreenHeightPx - viewBottomOnScreenPx).coerceAtLeast(0)
+    val neededExtraPx = (requiredBottomPx - alreadyClearedPx).coerceAtLeast(0)
+    return if (neededExtraPx > 0) neededExtraPx + bottomBufferPx else minFallbackPaddingPx
   }
 }

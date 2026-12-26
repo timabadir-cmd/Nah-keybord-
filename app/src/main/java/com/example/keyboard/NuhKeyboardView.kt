@@ -1,6 +1,7 @@
 package com.example.keyboard
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -30,14 +31,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Backspace
 import androidx.compose.material.icons.automirrored.rounded.KeyboardReturn
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Spellcheck
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.VerticalSplit
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -73,6 +80,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.prediction.ClipboardItemEntity
 import com.example.prediction.WordPrediction
+import com.example.speech.SpeechLanguageOption
+import com.example.speech.SpeechRecognitionUiState
 import com.example.ui.theme.LocalNuhTheme
 import com.example.ui.theme.NotoEthiopicFontFamily
 import com.example.ui.theme.SpaceGroteskFontFamily
@@ -84,6 +93,7 @@ fun NuhKeyboardView(
   controller: KeyboardController,
   preferences: KeyboardPreferencesState,
   clipboardItems: List<ClipboardItemEntity> = emptyList(),
+  speechState: SpeechRecognitionUiState = SpeechRecognitionUiState(),
   hasFoldingFeature: Boolean = false,
   detectedHingeWidthDp: Float = 0f,
   onToggleSplitPreference: () -> Unit = {},
@@ -92,6 +102,10 @@ fun NuhKeyboardView(
   onTogglePinClipboard: (ClipboardItemEntity) -> Unit = {},
   onDeleteClipboard: (Long) -> Unit = {},
   onClearClipboard: () -> Unit = {},
+  onToggleVoiceTyping: () -> Unit = {},
+  onCancelVoiceTyping: () -> Unit = {},
+  onSelectVoiceLanguage: (SpeechLanguageOption) -> Unit = {},
+  onRequestMicPermission: () -> Unit = {},
   onOpenSettings: () -> Unit = { controller.openSettings() },
   modifier: Modifier = Modifier,
 ) {
@@ -129,6 +143,7 @@ fun NuhKeyboardView(
 
     var showTextSizeMenu by remember { mutableStateOf(false) }
     var showClipboardPanel by remember { mutableStateOf(false) }
+    var showVoicePanel by remember { mutableStateOf(false) }
 
     Column(
       modifier = Modifier
@@ -139,25 +154,53 @@ fun NuhKeyboardView(
         ),
       verticalArrangement = Arrangement.spacedBy(metrics.rowVerticalGapDp),
     ) {
+      // Dedicated Amharic/English dictionary lookup & auto-correction bar above the keyboard ribbon
+      if (preferences.wordPredictionsEnabled || preferences.autoCorrectionEnabled || uiState.lastAutoCorrection != null) {
+        SuggestionCorrectionBar(
+          uiState = uiState,
+          metrics = metrics,
+          wordPredictionsEnabled = preferences.wordPredictionsEnabled || preferences.autoCorrectionEnabled,
+          onPredictionSelected = { prediction ->
+            performHaptic()
+            controller.onPredictionSelected(prediction)
+          },
+          onPhraseSelected = { phrase ->
+            performHaptic()
+            controller.onQuickPhraseSelected(phrase)
+          },
+          onUndoAutoCorrection = {
+            performHaptic()
+            controller.undoLastAutoCorrection()
+          },
+        )
+      }
+
       KeyboardTopToolbar(
         uiState = uiState,
         metrics = metrics,
         currentTextSize = preferences.textSizePreset,
         isTextSizeMenuOpen = showTextSizeMenu,
         isClipboardOpen = showClipboardPanel,
+        isVoiceOpen = showVoicePanel || speechState.isListening || speechState.isProcessing,
+        isVoiceListening = speechState.isListening,
         clipboardCount = clipboardItems.size,
-        wordPredictionsEnabled = preferences.wordPredictionsEnabled || preferences.autoCorrectionEnabled,
-        onPredictionSelected = { prediction ->
-          performHaptic()
-          controller.onPredictionSelected(prediction)
-        },
-        onPhraseSelected = {
-          performHaptic()
-          controller.onQuickPhraseSelected(it)
-        },
         onToggleSplit = {
           performHaptic()
           onToggleSplitPreference()
+        },
+        onToggleVoice = {
+          performHaptic()
+          val opening = !showVoicePanel
+          showVoicePanel = opening
+          if (opening) {
+            showTextSizeMenu = false
+            showClipboardPanel = false
+            if (!speechState.isListening && !speechState.isProcessing) {
+              onToggleVoiceTyping()
+            }
+          } else {
+            onCancelVoiceTyping()
+          }
         },
         onToggleClipboard = {
           performHaptic()
@@ -165,6 +208,8 @@ fun NuhKeyboardView(
           showClipboardPanel = next
           if (next) {
             showTextSizeMenu = false
+            showVoicePanel = false
+            onCancelVoiceTyping()
             onSyncClipboard()
           }
         },
@@ -172,7 +217,11 @@ fun NuhKeyboardView(
           performHaptic()
           val next = !showTextSizeMenu
           showTextSizeMenu = next
-          if (next) showClipboardPanel = false
+          if (next) {
+            showClipboardPanel = false
+            showVoicePanel = false
+            onCancelVoiceTyping()
+          }
         },
         onToggleLanguage = {
           performHaptic()
@@ -180,6 +229,33 @@ fun NuhKeyboardView(
         },
         onOpenSettings = onOpenSettings,
       )
+
+      AnimatedVisibility(
+        visible = showVoicePanel || speechState.isListening || speechState.isProcessing,
+        enter = fadeIn(),
+        exit = fadeOut(),
+      ) {
+        VoiceInputPanel(
+          speechState = speechState,
+          onSelectLanguage = { option ->
+            performHaptic()
+            onSelectVoiceLanguage(option)
+          },
+          onToggleListen = {
+            performHaptic()
+            onToggleVoiceTyping()
+          },
+          onRequestPermission = {
+            performHaptic()
+            onRequestMicPermission()
+          },
+          onDismiss = {
+            performHaptic()
+            onCancelVoiceTyping()
+            showVoicePanel = false
+          },
+        )
+      }
 
       AnimatedVisibility(
         visible = showTextSizeMenu,
@@ -376,32 +452,78 @@ fun NuhKeyboardView(
 }
 
 @Composable
-private fun KeyboardTopToolbar(
+private fun SuggestionCorrectionBar(
   uiState: KeyboardUiState,
   metrics: KeyboardLayoutMetrics,
-  currentTextSize: TextSizePreset,
-  isTextSizeMenuOpen: Boolean,
-  isClipboardOpen: Boolean,
-  clipboardCount: Int,
   wordPredictionsEnabled: Boolean,
   onPredictionSelected: (WordPrediction) -> Unit,
   onPhraseSelected: (String) -> Unit,
-  onToggleSplit: () -> Unit,
-  onToggleClipboard: () -> Unit,
-  onToggleTextSizeMenu: () -> Unit,
-  onToggleLanguage: () -> Unit,
-  onOpenSettings: () -> Unit,
+  onUndoAutoCorrection: () -> Unit,
 ) {
   val theme = LocalNuhTheme.current
+  val hasAutoCorrection = uiState.predictions.any { it.isAutoCorrection }
+  val undoRecord = uiState.lastAutoCorrection
+
   Row(
     modifier = Modifier
       .fillMaxWidth()
-      .height(40.dp)
+      .height(38.dp)
       .clip(RoundedCornerShape(10.dp))
-      .background(theme.keySurfaceSpecial)
-      .padding(horizontal = 6.dp),
+      .background(theme.studioSurfaceElevated)
+      .border(
+        width = 0.8.dp,
+        color = if (hasAutoCorrection) theme.accentColor.copy(alpha = 0.55f) else theme.studioBorder,
+        shape = RoundedCornerShape(10.dp),
+      )
+      .padding(horizontal = 8.dp)
+      .testTag("suggestion_correction_bar"),
     verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(6.dp),
   ) {
+    Icon(
+      imageVector = if (hasAutoCorrection) Icons.Rounded.Spellcheck else Icons.Rounded.MenuBook,
+      contentDescription = stringResource(R.string.dictionary_cd),
+      tint = if (hasAutoCorrection) theme.accentColor else theme.keyTextHint,
+      modifier = Modifier.size(16.dp),
+    )
+
+    if (undoRecord != null && uiState.currentWord.isEmpty()) {
+      Box(
+        modifier = Modifier
+          .clip(RoundedCornerShape(8.dp))
+          .background(theme.statusWarning.copy(alpha = 0.16f))
+          .border(
+            width = 1.dp,
+            color = theme.statusWarning.copy(alpha = 0.55f),
+            shape = RoundedCornerShape(8.dp),
+          )
+          .clickable(onClick = onUndoAutoCorrection)
+          .testTag("undo_autocorrect_button")
+          .padding(horizontal = 8.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          Icon(
+            imageVector = Icons.AutoMirrored.Rounded.Undo,
+            contentDescription = stringResource(R.string.undo_autocorrect_cd),
+            tint = theme.statusWarning,
+            modifier = Modifier.size(13.dp),
+          )
+          Text(
+            text = undoRecord.originalWord,
+            color = theme.statusWarning,
+            fontFamily = NotoEthiopicFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = metrics.predictionTextSizeSp,
+            maxLines = 1,
+          )
+        }
+      }
+    }
+
     LazyRow(
       modifier = Modifier.weight(1f),
       horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -409,57 +531,68 @@ private fun KeyboardTopToolbar(
     ) {
       if (wordPredictionsEnabled && uiState.predictions.isNotEmpty()) {
         items(uiState.predictions, key = { it.word }) { prediction ->
-          val highlightAutoCorrect = prediction.isAutoCorrection
-          val highlightLearned = prediction.isUserLearned || highlightAutoCorrect
+          val isAutoCorrect = prediction.isAutoCorrection
+          val isLearned = prediction.isUserLearned || isAutoCorrect
+          val isDict = prediction.isDictionaryMatch
           Box(
             modifier = Modifier
               .clip(RoundedCornerShape(8.dp))
               .background(
                 when {
-                  highlightAutoCorrect -> theme.accentColor.copy(alpha = 0.22f)
-                  highlightLearned -> theme.accentColor.copy(alpha = 0.14f)
-                  else -> theme.studioSurfaceElevated
+                  isAutoCorrect -> theme.accentColor.copy(alpha = 0.24f)
+                  isLearned -> theme.accentColor.copy(alpha = 0.13f)
+                  else -> theme.keySurfaceDefault.copy(alpha = 0.8f)
                 },
               )
               .border(
-                width = 1.dp,
+                width = if (isAutoCorrect) 1.2.dp else 0.8.dp,
                 color = when {
-                  highlightAutoCorrect -> theme.accentColor
-                  highlightLearned -> theme.accentColor.copy(alpha = 0.45f)
+                  isAutoCorrect -> theme.accentColor
+                  isLearned -> theme.accentColor.copy(alpha = 0.45f)
                   else -> theme.studioBorder
                 },
                 shape = RoundedCornerShape(8.dp),
               )
               .clickable { onPredictionSelected(prediction) }
               .testTag("prediction_chip_${prediction.word}")
-              .padding(horizontal = 10.dp, vertical = 5.dp),
+              .padding(horizontal = 10.dp, vertical = 4.dp),
             contentAlignment = Alignment.Center,
           ) {
             Row(
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-              if (highlightAutoCorrect) {
-                Text(
-                  text = "✓",
-                  color = theme.accentColor,
-                  fontFamily = SpaceGroteskFontFamily,
-                  fontWeight = FontWeight.Bold,
-                  fontSize = 11.sp,
+              if (isAutoCorrect) {
+                Icon(
+                  imageVector = Icons.Rounded.Check,
+                  contentDescription = null,
+                  tint = theme.accentColor,
+                  modifier = Modifier.size(13.dp),
                 )
-              } else if (highlightLearned) {
+              } else if (prediction.isUserLearned) {
                 Box(
                   modifier = Modifier
                     .size(5.dp)
                     .clip(CircleShape)
                     .background(theme.accentColor),
                 )
+              } else if (isDict && uiState.currentWord.isNotEmpty()) {
+                Box(
+                  modifier = Modifier
+                    .size(4.dp)
+                    .clip(CircleShape)
+                    .background(theme.keyVowelAccent.copy(alpha = 0.7f)),
+                )
               }
               Text(
                 text = prediction.word,
-                color = if (highlightLearned) theme.accentColor else theme.keyTextPrimary,
+                color = when {
+                  isAutoCorrect -> theme.accentColor
+                  isLearned -> theme.accentColor
+                  else -> theme.keyTextPrimary
+                },
                 fontFamily = NotoEthiopicFontFamily,
-                fontWeight = if (highlightLearned) FontWeight.SemiBold else FontWeight.Normal,
+                fontWeight = if (isAutoCorrect || isLearned) FontWeight.Bold else FontWeight.Medium,
                 fontSize = metrics.predictionTextSizeSp,
                 maxLines = 1,
               )
@@ -471,9 +604,9 @@ private fun KeyboardTopToolbar(
           Box(
             modifier = Modifier
               .clip(RoundedCornerShape(8.dp))
-              .background(theme.studioSurfaceElevated)
+              .background(theme.keySurfaceDefault.copy(alpha = 0.75f))
               .clickable { onPhraseSelected(phrase) }
-              .padding(horizontal = 10.dp, vertical = 5.dp),
+              .padding(horizontal = 10.dp, vertical = 4.dp),
             contentAlignment = Alignment.Center,
           ) {
             Text(
@@ -481,9 +614,74 @@ private fun KeyboardTopToolbar(
               color = theme.keyTextHint,
               fontFamily = NotoEthiopicFontFamily,
               fontSize = metrics.predictionTextSizeSp,
+              maxLines = 1,
             )
           }
         }
+      }
+    }
+  }
+}
+
+@Composable
+private fun KeyboardTopToolbar(
+  uiState: KeyboardUiState,
+  metrics: KeyboardLayoutMetrics,
+  currentTextSize: TextSizePreset,
+  isTextSizeMenuOpen: Boolean,
+  isClipboardOpen: Boolean,
+  isVoiceOpen: Boolean,
+  isVoiceListening: Boolean,
+  clipboardCount: Int,
+  onToggleSplit: () -> Unit,
+  onToggleVoice: () -> Unit,
+  onToggleClipboard: () -> Unit,
+  onToggleTextSizeMenu: () -> Unit,
+  onToggleLanguage: () -> Unit,
+  onOpenSettings: () -> Unit,
+) {
+  val theme = LocalNuhTheme.current
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .height(34.dp)
+      .clip(RoundedCornerShape(9.dp))
+      .background(theme.keySurfaceSpecial)
+      .padding(horizontal = 6.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Row(
+      modifier = Modifier.weight(1f),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      if (uiState.currentWord.isNotEmpty()) {
+        Box(
+          modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(theme.studioSurfaceElevated)
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+        ) {
+          Text(
+            text = uiState.currentWord,
+            color = theme.keyVowelAccent,
+            fontFamily = NotoEthiopicFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+          )
+        }
+      } else {
+        Text(
+          text = if (uiState.mode == KeyboardMode.ENGLISH) "English" else "ኑህ • አማርኛ",
+          color = theme.keyTextHint,
+          fontFamily = NotoEthiopicFontFamily,
+          fontWeight = FontWeight.Medium,
+          fontSize = 11.sp,
+          maxLines = 1,
+          modifier = Modifier.padding(start = 4.dp),
+        )
       }
     }
 
@@ -521,6 +719,40 @@ private fun KeyboardTopToolbar(
           fontSize = 9.5.sp,
         )
       }
+    }
+
+    Spacer(modifier = Modifier.width(4.dp))
+
+    Box(
+      modifier = Modifier
+        .clip(RoundedCornerShape(8.dp))
+        .background(
+          when {
+            isVoiceListening -> theme.accentColor
+            isVoiceOpen -> theme.accentColor.copy(alpha = 0.2f)
+            else -> theme.studioSurfaceElevated
+          },
+        )
+        .border(
+          width = 1.dp,
+          color = when {
+            isVoiceListening -> theme.accentColor
+            isVoiceOpen -> theme.accentColor.copy(alpha = 0.7f)
+            else -> theme.studioBorder
+          },
+          shape = RoundedCornerShape(8.dp),
+        )
+        .clickable(onClick = onToggleVoice)
+        .testTag("keyboard_voice_button")
+        .padding(horizontal = 6.dp, vertical = 5.dp),
+      contentAlignment = Alignment.Center,
+    ) {
+      Icon(
+        imageVector = Icons.Rounded.Mic,
+        contentDescription = stringResource(R.string.voice_input_cd),
+        tint = if (isVoiceListening) theme.onAccentColor else theme.accentColor,
+        modifier = Modifier.size(15.dp),
+      )
     }
 
     Spacer(modifier = Modifier.width(4.dp))
@@ -629,6 +861,225 @@ private fun KeyboardTopToolbar(
         tint = theme.keyTextHint,
         modifier = Modifier.size(17.dp),
       )
+    }
+  }
+}
+
+@Composable
+private fun VoiceInputPanel(
+  speechState: SpeechRecognitionUiState,
+  onSelectLanguage: (SpeechLanguageOption) -> Unit,
+  onToggleListen: () -> Unit,
+  onRequestPermission: () -> Unit,
+  onDismiss: () -> Unit,
+) {
+  val theme = LocalNuhTheme.current
+  val pulseScale by animateFloatAsState(
+    targetValue = if (speechState.isListening) 1f + speechState.rmsLevel * 0.22f else 1f,
+    label = "voice_pulse",
+  )
+
+  Surface(
+    color = theme.studioSurfaceElevated,
+    shape = RoundedCornerShape(12.dp),
+    border = androidx.compose.foundation.BorderStroke(
+      width = 1.dp,
+      color = if (speechState.isListening) theme.accentColor else theme.studioBorder,
+    ),
+    modifier = Modifier
+      .fillMaxWidth()
+      .testTag("keyboard_voice_panel"),
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 10.dp, vertical = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Box(
+            modifier = Modifier
+              .size(24.dp)
+              .graphicsLayer {
+                scaleX = pulseScale
+                scaleY = pulseScale
+              }
+              .clip(CircleShape)
+              .background(
+                if (speechState.isListening) theme.accentColor else theme.accentColor.copy(alpha = 0.16f),
+              ),
+            contentAlignment = Alignment.Center,
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Mic,
+              contentDescription = stringResource(R.string.voice_input_cd),
+              tint = if (speechState.isListening) theme.onAccentColor else theme.accentColor,
+              modifier = Modifier.size(14.dp),
+            )
+          }
+          Text(
+            text = when {
+              speechState.isListening -> stringResource(R.string.voice_listening_label)
+              speechState.isProcessing -> "Recognizing…"
+              else -> "Voice Typing"
+            },
+            color = theme.keyTextPrimary,
+            fontFamily = SpaceGroteskFontFamily,
+            fontWeight = FontWeight.Bold,
+            fontSize = 12.sp,
+          )
+        }
+
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+          SpeechLanguageOption.entries.forEach { option ->
+            val selected = speechState.selectedLanguage == option
+            Box(
+              modifier = Modifier
+                .clip(RoundedCornerShape(7.dp))
+                .background(if (selected) theme.accentColor else theme.keySurfaceSpecial)
+                .border(
+                  width = 0.8.dp,
+                  color = if (selected) theme.accentColor else theme.studioBorder,
+                  shape = RoundedCornerShape(7.dp),
+                )
+                .clickable { onSelectLanguage(option) }
+                .testTag("voice_lang_${option.name}")
+                .padding(horizontal = 7.dp, vertical = 3.dp),
+              contentAlignment = Alignment.Center,
+            ) {
+              Text(
+                text = option.shortLabel,
+                color = if (selected) theme.onAccentColor else theme.keyTextPrimary,
+                fontFamily = NotoEthiopicFontFamily,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                fontSize = 10.5.sp,
+              )
+            }
+          }
+          IconButton(
+            onClick = onDismiss,
+            modifier = Modifier.size(26.dp),
+          ) {
+            Icon(
+              imageVector = Icons.Rounded.Close,
+              contentDescription = "Close voice typing",
+              tint = theme.keyTextHint,
+              modifier = Modifier.size(15.dp),
+            )
+          }
+        }
+      }
+
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        if (speechState.isListening) {
+          Row(
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.height(22.dp),
+          ) {
+            val weights = listOf(0.55f, 0.9f, 1f, 0.75f)
+            weights.forEach { factor ->
+              val barHeight = (6f + 16f * speechState.rmsLevel * factor).coerceIn(5f, 22f).dp
+              Box(
+                modifier = Modifier
+                  .width(3.dp)
+                  .height(barHeight)
+                  .clip(RoundedCornerShape(999.dp))
+                  .background(theme.accentColor),
+              )
+            }
+          }
+        }
+
+        val displayLine = when {
+          speechState.partialText.isNotEmpty() -> speechState.partialText
+          speechState.errorMessage != null -> speechState.errorMessage
+          speechState.statusMessage != null -> speechState.statusMessage
+          !speechState.hasPermission -> "Tap Allow Mic to enable Amharic & Ge'ez voice typing."
+          else -> "Tap Speak and dictate in ${speechState.selectedLanguage.displayName}."
+        }
+        Text(
+          text = displayLine,
+          color = when {
+            speechState.partialText.isNotEmpty() -> theme.keyTextPrimary
+            speechState.errorMessage != null -> theme.statusWarning
+            else -> theme.keyTextHint
+          },
+          fontFamily = NotoEthiopicFontFamily,
+          fontSize = 12.5.sp,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.weight(1f),
+        )
+
+        if (!speechState.hasPermission && speechState.isAvailable) {
+          Box(
+            modifier = Modifier
+              .clip(RoundedCornerShape(8.dp))
+              .background(theme.accentColor)
+              .clickable(onClick = onRequestPermission)
+              .testTag("grant_mic_permission_button")
+              .padding(horizontal = 10.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+          ) {
+            Text(
+              text = stringResource(R.string.voice_grant_permission),
+              color = theme.onAccentColor,
+              fontFamily = SpaceGroteskFontFamily,
+              fontWeight = FontWeight.Bold,
+              fontSize = 11.sp,
+            )
+          }
+        } else if (speechState.isAvailable) {
+          Box(
+            modifier = Modifier
+              .clip(RoundedCornerShape(8.dp))
+              .background(
+                if (speechState.isListening) theme.statusWarning else theme.accentColor,
+              )
+              .clickable(onClick = onToggleListen)
+              .testTag("voice_action_button")
+              .padding(horizontal = 10.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+              Icon(
+                imageVector = if (speechState.isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                contentDescription = stringResource(
+                  if (speechState.isListening) R.string.voice_stop_cd else R.string.voice_input_cd,
+                ),
+                tint = if (speechState.isListening) Color(0xFF1A1200) else theme.onAccentColor,
+                modifier = Modifier.size(14.dp),
+              )
+              Text(
+                text = if (speechState.isListening) "Stop" else "Speak",
+                color = if (speechState.isListening) Color(0xFF1A1200) else theme.onAccentColor,
+                fontFamily = SpaceGroteskFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.sp,
+              )
+            }
+          }
+        }
+      }
     }
   }
 }
@@ -1063,16 +1514,22 @@ private fun KeyboardKeyCap(
         scaleX = scale
         scaleY = scale
       }
-      .clip(RoundedCornerShape(8.dp))
+      .clip(RoundedCornerShape(7.dp))
       .background(bgColor)
-      .border(
-        width = if (theme.isLight) 0.8.dp else 0.5.dp,
-        color = when {
-          isPressed -> theme.accentColor.copy(alpha = 0.55f)
-          theme.isLight -> theme.studioBorder.copy(alpha = 0.85f)
-          else -> Color.White.copy(alpha = 0.08f)
+      .then(
+        if (isPressed || theme.isLight) {
+          Modifier.border(
+            width = 0.8.dp,
+            color = if (isPressed) {
+              theme.accentColor.copy(alpha = 0.65f)
+            } else {
+              theme.studioBorder.copy(alpha = 0.85f)
+            },
+            shape = RoundedCornerShape(7.dp),
+          )
+        } else {
+          Modifier
         },
-        shape = RoundedCornerShape(8.dp),
       )
       .semantics {
         if (spaceCd != null) contentDescription = spaceCd
@@ -1272,7 +1729,7 @@ private fun KeyboardKeyCap(
           color = textColor,
           fontFamily = NotoEthiopicFontFamily,
           fontSize = metrics.primaryTextSizeSp,
-          fontWeight = FontWeight.Normal,
+          fontWeight = FontWeight.Bold,
           maxLines = 1,
           modifier = Modifier.align(Alignment.Center),
         )

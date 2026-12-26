@@ -16,8 +16,8 @@ enum class SplitModePreference(val label: String) {
 
 enum class KeyHeightPreference(val label: String, val baseDp: Float) {
   COMPACT("Compact", 42f),
-  NORMAL("Balanced", 48f),
-  TALL("Tall", 54f),
+  NORMAL("Balanced", 46f),
+  TALL("Tall", 52f),
 }
 
 enum class TextSizePreset(
@@ -113,15 +113,15 @@ object ResponsiveKeyboardLayoutManager {
     }
 
     val keyHorizontalGap = when {
-      isSplitMode && availableWidthDp < 500f -> 3.dp
-      isSplitMode -> 4.5.dp
-      else -> 4.dp
+      isSplitMode && availableWidthDp < 480f -> 5.5.dp
+      isWideScreen -> 8.dp
+      else -> 7.dp
     }
 
     val basePrimarySp = when {
-      isSplitMode && availableWidthDp < 480f -> 17f
-      isWideScreen -> 21f
-      else -> 19f
+      isSplitMode && availableWidthDp < 480f -> 16.5f
+      isWideScreen -> 20f
+      else -> 18f
     }
     val primaryFontSize = (basePrimarySp * textScale).coerceIn(14f, 28f).sp
 
@@ -136,7 +136,7 @@ object ResponsiveKeyboardLayoutManager {
       hingeGapDp = effectiveHingeGap,
       keyHeightDp = responsiveKeyHeight,
       keyHorizontalGapDp = keyHorizontalGap,
-      rowVerticalGapDp = 6.dp,
+      rowVerticalGapDp = 8.dp,
       horizontalPaddingDp = if (isWideScreen) 10.dp else 6.dp,
       primaryTextSizeSp = primaryFontSize,
       hintTextSizeSp = hintFontSize,

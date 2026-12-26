@@ -32,6 +32,9 @@ class MainActivity : ComponentActivity() {
     enableEdgeToEdge()
 
     observeFoldablePosture()
+    if (intent?.getBooleanExtra(EXTRA_REQUEST_MIC_PERMISSION, false) == true) {
+      viewModel.requestMicPermission()
+    }
 
     setContent {
       val prefs by viewModel.preferencesState.collectAsStateWithLifecycle()
@@ -64,6 +67,13 @@ class MainActivity : ComponentActivity() {
           onOpenImePicker = { showInputMethodPicker() },
         )
       }
+    }
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    if (intent.getBooleanExtra(EXTRA_REQUEST_MIC_PERMISSION, false)) {
+      viewModel.requestMicPermission()
     }
   }
 
@@ -122,5 +132,9 @@ class MainActivity : ComponentActivity() {
   private fun showInputMethodPicker() {
     val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager
     imm?.showInputMethodPicker()
+  }
+
+  companion object {
+    const val EXTRA_REQUEST_MIC_PERMISSION = "com.example.extra.REQUEST_MIC_PERMISSION"
   }
 }

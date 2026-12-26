@@ -9,6 +9,7 @@ data class WordPrediction(
   val userFrequency: Int,
   val isNextWord: Boolean = false,
   val isAutoCorrection: Boolean = false,
+  val isDictionaryMatch: Boolean = false,
 )
 
 data class WordStats(
@@ -304,27 +305,27 @@ class WordPredictionEngine {
         isUserLearned = stats.isUserLearned,
         userFrequency = stats.userFrequency,
         isNextWord = (bigramNextCounts?.get(stats.word) ?: 0) > 0,
+        isDictionaryMatch = stats.baseFrequency > 0,
       )
     }
 
-    // Tier 2: Smart Fidel-family expansion on the trailing consonant for Amharic
+    // Tier 2: Amharic Fidel-family consonant-skeleton lookup (handles wrong vowel orders & homophones)
     if (language == LANG_AMHARIC && collected.size < limit && prefix.isNotEmpty()) {
-      val lastCharStart = Character.offsetByCodePoints(prefix, prefix.length, -1)
-      val head = prefix.substring(0, lastCharStart)
-      val tailChar = prefix.substring(lastCharStart)
-      val tailFamily = EthiopicPhoneticEngine.findFamilyByGlyph(tailChar)
-      if (tailFamily != null) {
-        val altPrefixes = tailFamily.orders.map { head + it }.toSet()
+      val prefixSkeleton = buildFidelSkeleton(prefix)
+      if (prefixSkeleton.isNotEmpty()) {
         langMap.values
           .asSequence()
           .filter { stats ->
-            !collected.containsKey(stats.word) &&
-              altPrefixes.any { alt -> stats.word.startsWith(alt) }
+            if (collected.containsKey(stats.word)) return@filter false
+            val candSkeleton = buildFidelSkeleton(stats.word)
+            candSkeleton.size >= prefixSkeleton.size &&
+              prefixSkeleton.indices.all { idx -> candSkeleton[idx] == prefixSkeleton[idx] }
           }
           .sortedWith(
             compareByDescending<WordStats> { stats ->
               val bgCount = bigramNextCounts?.get(stats.word) ?: 0
-              scoreStats(stats, bigramBoost = bgCount * 3_500L, nowMs = nowMs)
+              val sameLenBonus = if (buildFidelSkeleton(stats.word).size == prefixSkeleton.size) 1_800L else 0L
+              scoreStats(stats, bigramBoost = bgCount * 3_500L + sameLenBonus, nowMs = nowMs)
             }.thenBy { it.word.length },
           )
           .take(limit - collected.size)
@@ -334,6 +335,7 @@ class WordPredictionEngine {
               isUserLearned = stats.isUserLearned,
               userFrequency = stats.userFrequency,
               isNextWord = false,
+              isDictionaryMatch = stats.baseFrequency > 0,
             )
           }
       }
@@ -363,6 +365,7 @@ class WordPredictionEngine {
               userFrequency = candidate.stats.userFrequency,
               isNextWord = (bigramNextCounts?.get(candidate.stats.word) ?: 0) > 0,
               isAutoCorrection = idx == 0,
+              isDictionaryMatch = candidate.stats.baseFrequency > 0,
             )
           }
           collected.values.forEach { existing ->
@@ -383,6 +386,7 @@ class WordPredictionEngine {
                 userFrequency = candidate.stats.userFrequency,
                 isNextWord = (bigramNextCounts?.get(candidate.stats.word) ?: 0) > 0,
                 isAutoCorrection = false,
+                isDictionaryMatch = candidate.stats.baseFrequency > 0,
               )
             }
           }
@@ -510,7 +514,9 @@ class WordPredictionEngine {
       for (j in 1..m) {
         val subCost = when {
           a[i - 1] == b[j - 1] -> 0f
+          sameHomophoneFidelOrder(a[i - 1], b[j - 1]) -> 0.25f
           sameFidelFamily(a[i - 1], b[j - 1]) -> 0.35f
+          sameHomophoneGroup(a[i - 1], b[j - 1]) -> 0.45f
           else -> 1f
         }
         var best = minOf(
@@ -525,6 +531,47 @@ class WordPredictionEngine {
       }
     }
     return dp[n][m]
+  }
+
+  private fun buildFidelSkeleton(word: String): List<String> {
+    val result = ArrayList<String>(word.length)
+    var i = 0
+    while (i < word.length) {
+      val cp = word.codePointAt(i)
+      result.add(canonicalFidelKey(cp))
+      i += Character.charCount(cp)
+    }
+    return result
+  }
+
+  private fun canonicalFidelKey(cp: Int): String {
+    val glyph = String(Character.toChars(cp))
+    val fam = EthiopicPhoneticEngine.findFamilyByGlyph(glyph) ?: return glyph
+    return when (fam.id) {
+      "h", "H", "hh" -> "fam_h"
+      "s", "ss" -> "fam_s"
+      "x", "X", "aleph" -> "fam_a"
+      "S", "SS" -> "fam_ts"
+      else -> fam.id
+    }
+  }
+
+  private fun fidelOrderIndex(cp: Int): Int? {
+    val glyph = String(Character.toChars(cp))
+    val fam = EthiopicPhoneticEngine.findFamilyByGlyph(glyph) ?: return null
+    val idx = fam.orders.indexOf(glyph)
+    return if (idx >= 0) idx else null
+  }
+
+  private fun sameHomophoneGroup(cpA: Int, cpB: Int): Boolean {
+    return canonicalFidelKey(cpA) == canonicalFidelKey(cpB)
+  }
+
+  private fun sameHomophoneFidelOrder(cpA: Int, cpB: Int): Boolean {
+    if (!sameHomophoneGroup(cpA, cpB)) return false
+    val ordA = fidelOrderIndex(cpA) ?: return false
+    val ordB = fidelOrderIndex(cpB) ?: return false
+    return ordA == ordB
   }
 
   private fun sameFidelFamily(cpA: Int, cpB: Int): Boolean {

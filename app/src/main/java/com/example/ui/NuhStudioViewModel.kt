@@ -20,6 +20,9 @@ import com.example.keyboard.SplitModePreference
 import com.example.prediction.ClipboardItemEntity
 import com.example.prediction.LearnedWordEntity
 import com.example.prediction.PredictionRepository
+import com.example.speech.NuhSpeechRecognizerManager
+import com.example.speech.SpeechLanguageOption
+import com.example.speech.SpeechRecognitionUiState
 import com.example.ui.theme.CustomThemePreset
 import com.example.ui.theme.KeyboardThemeMode
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,6 +73,9 @@ class NuhStudioViewModel(application: Application) : AndroidViewModel(applicatio
 
   private val _openImePickerEvent = MutableStateFlow(false)
   val openImePickerEvent: StateFlow<Boolean> = _openImePickerEvent.asStateFlow()
+
+  private val _requestMicPermissionEvent = MutableStateFlow(false)
+  val requestMicPermissionEvent: StateFlow<Boolean> = _requestMicPermissionEvent.asStateFlow()
 
   val preferencesState: StateFlow<com.example.keyboard.KeyboardPreferencesState> =
     NuhPreferencesStore.state
@@ -181,6 +187,18 @@ class NuhStudioViewModel(application: Application) : AndroidViewModel(applicatio
     predictionStore = RepositoryPredictionStore(predictionRepository),
   )
 
+  private val speechRecognizerManager = NuhSpeechRecognizerManager(
+    context = application,
+    onFinalResult = { transcript ->
+      keyboardController.commitVoiceText(transcript)
+    },
+    onPermissionRequired = {
+      _requestMicPermissionEvent.value = true
+    },
+  )
+
+  val speechState: StateFlow<SpeechRecognitionUiState> = speechRecognizerManager.uiState
+
   init {
     NuhPreferencesStore.init(application)
     refreshImeStatus()
@@ -231,6 +249,43 @@ class NuhStudioViewModel(application: Application) : AndroidViewModel(applicatio
       isDefaultIme = isDefault,
     )
     NuhPreferencesStore.reload(ctx)
+    speechRecognizerManager.refreshAvailabilityAndPermission()
+  }
+
+  fun toggleVoiceTyping() {
+    speechRecognizerManager.toggleListening()
+  }
+
+  fun startVoiceTyping() {
+    speechRecognizerManager.startListening()
+  }
+
+  fun cancelVoiceTyping() {
+    speechRecognizerManager.cancel()
+  }
+
+  fun selectVoiceLanguage(option: SpeechLanguageOption) {
+    speechRecognizerManager.selectLanguage(option)
+  }
+
+  fun requestMicPermission() {
+    _requestMicPermissionEvent.value = true
+  }
+
+  fun consumeRequestMicPermissionEvent() {
+    _requestMicPermissionEvent.value = false
+  }
+
+  fun onMicPermissionResult(granted: Boolean) {
+    speechRecognizerManager.refreshAvailabilityAndPermission()
+    if (granted) {
+      speechRecognizerManager.startListening()
+    }
+  }
+
+  override fun onCleared() {
+    speechRecognizerManager.destroy()
+    super.onCleared()
   }
 
   fun setShowSettingsSheet(show: Boolean) {

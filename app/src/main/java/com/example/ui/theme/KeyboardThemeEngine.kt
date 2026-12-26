@@ -191,7 +191,7 @@ object KeyboardThemeEngine {
     val onAccent = if (accent.luminance() > 0.42f) Color(0xFF08131E) else Color(0xFFFFFFFF)
     return if (darkBase) {
       val resolvedKeyDefault = if (keyTint.luminance() > 0.45f) Color(0xFF28303D) else keyTint
-      val backdrop = blendColor(resolvedKeyDefault, Color(0xFF090B0F), 0.62f)
+      val backdrop = blendColor(resolvedKeyDefault, Color(0xFF050608), 0.72f)
       val specialKey = blendColor(resolvedKeyDefault, Color(0xFF0B0E14), 0.36f)
       val pressedKey = blendColor(resolvedKeyDefault, accent, 0.32f)
       val enterKey = blendColor(specialKey, accent, 0.28f)

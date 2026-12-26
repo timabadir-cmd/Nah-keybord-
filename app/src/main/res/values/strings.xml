@@ -21,4 +21,11 @@
     <string name="text_size_cd">Text size</string>
     <string name="clipboard_cd">Clipboard history</string>
     <string name="theme_cd">Keyboard theme</string>
+    <string name="dictionary_cd">Amharic dictionary suggestions</string>
+    <string name="undo_autocorrect_cd">Undo auto-correction</string>
+    <string name="voice_input_cd">Voice typing</string>
+    <string name="voice_stop_cd">Stop listening</string>
+    <string name="voice_grant_permission">Allow Mic</string>
+    <string name="voice_listening_label">Listening…</string>
+    <string name="voice_retry_label">Tap to speak</string>
 </resources>

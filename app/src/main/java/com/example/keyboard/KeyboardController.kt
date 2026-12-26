@@ -371,6 +371,24 @@ class KeyboardController(
     refreshPredictions()
   }
 
+  fun undoLastAutoCorrection(): Boolean {
+    val current = _uiState.value
+    val undoRecord = current.lastAutoCorrection ?: return false
+    target.replaceCurrentWord(undoRecord.committedText.length, undoRecord.originalWord)
+    _uiState.update { state ->
+      val lastChar = undoRecord.originalWord.takeLast(1)
+      val lastCharFam = lastChar.ifEmpty { null }?.let { EthiopicPhoneticEngine.findFamilyByGlyph(it) }
+      state.copy(
+        activeFamily = lastCharFam,
+        activeGlyph = lastChar.ifEmpty { null },
+        currentWord = undoRecord.originalWord,
+        lastAutoCorrection = null,
+      )
+    }
+    refreshPredictions()
+    return true
+  }
+
   fun onOrderSelectedFromStrip(glyph: String) {
     if (_uiState.value.activeFamily != null) {
       target.replaceLastChar(glyph)
@@ -445,6 +463,39 @@ class KeyboardController(
         longPressKey = null,
         currentWord = nextCurrent,
         previousWord = nextPrev,
+        lastAutoCorrection = null,
+      )
+    }
+    refreshPredictions()
+  }
+
+  fun commitVoiceText(transcript: String) {
+    val clean = transcript.trim()
+    if (clean.isEmpty()) return
+    val current = _uiState.value
+    val prefixSpace = if (current.currentWord.isNotEmpty()) " " else ""
+    val committed = "$prefixSpace$clean "
+    target.commitText(committed)
+
+    val tokens = clean.split(Regex("\\s+")).filter { it.isNotEmpty() }
+    var prev = current.previousWord ?: current.currentWord.ifEmpty { null }
+    tokens.forEach { token ->
+      predictionStore.learnWord(
+        word = token,
+        previousWord = prev,
+        language = current.activeLanguageCode,
+        learnEnabled = learnWordsEnabled,
+      )
+      prev = token
+    }
+
+    _uiState.update { state ->
+      state.copy(
+        activeFamily = null,
+        activeGlyph = null,
+        longPressKey = null,
+        currentWord = "",
+        previousWord = tokens.lastOrNull() ?: state.previousWord,
         lastAutoCorrection = null,
       )
     }

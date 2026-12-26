@@ -1,7 +1,9 @@
 package com.example
 
+import android.speech.SpeechRecognizer
 import androidx.compose.ui.graphics.Color
 import com.example.clipboard.ClipboardHistoryBuffer
+import com.example.ime.ImeBottomInsetCalculator
 import com.example.keyboard.EnginePredictionStore
 import com.example.keyboard.EthiopicPhoneticEngine
 import com.example.keyboard.HapticStrength
@@ -17,6 +19,8 @@ import com.example.keyboard.SplitModePreference
 import com.example.keyboard.TextSizePreset
 import com.example.keyboard.VowelSlot
 import com.example.prediction.WordPredictionEngine
+import com.example.speech.SpeechLanguageOption
+import com.example.speech.SpeechRecognitionSupport
 import com.example.ui.theme.KeyboardThemeEngine
 import com.example.ui.theme.KeyboardThemeMode
 import org.junit.Assert.assertEquals
@@ -444,5 +448,236 @@ class NuhKeyboardTest {
 
     controller.pasteClipboardText("   ")
     assertEquals("ሰሰላም ኢትዮጵያ", target.buffer.toString())
+  }
+
+  @Test
+  fun amharicHomophoneAndSkeletonLookupSuggestsDictionaryCorrections() {
+    val engine = WordPredictionEngine().apply { loadStarterDefaultsIfEmpty() }
+
+    // Homophone swap: ሠላም -> ሰላም (isAutoCorrection)
+    val salom = engine.predict(
+      prefix = "ሠላም",
+      previousWord = null,
+      language = WordPredictionEngine.LANG_AMHARIC,
+    )
+    assertTrue(salom.isNotEmpty())
+    assertEquals("ሰላም", salom.first().word)
+    assertTrue(salom.first().isAutoCorrection)
+    assertTrue(salom.first().isDictionaryMatch)
+
+    // Homophone swap: ሐገር -> ሀገር
+    val hager = engine.findBestAutoCorrection(
+      word = "ሐገር",
+      previousWord = null,
+      language = WordPredictionEngine.LANG_AMHARIC,
+    )
+    assertEquals("ሀገር", hager?.word)
+
+    // Multi-syllable Fidel skeleton lookup: እመስ -> አመሰግናለሁ (homophone አ/እ + መ + ስ)
+    val thankYou = engine.predict(
+      prefix = "እመስ",
+      previousWord = null,
+      language = WordPredictionEngine.LANG_AMHARIC,
+    )
+    assertTrue(thankYou.any { it.word == "አመሰግናለሁ" })
+
+    // Newly expanded Amharic dictionary word lookup
+    val injera = engine.predict(
+      prefix = "እንጀ",
+      previousWord = null,
+      language = WordPredictionEngine.LANG_AMHARIC,
+    )
+    assertTrue(injera.any { it.word == "እንጀራ" })
+  }
+
+  @Test
+  fun undoLastAutoCorrectionRevertsAmharicWord() {
+    val target = FakeTextTarget()
+    val engine = WordPredictionEngine().apply { loadStarterDefaultsIfEmpty() }
+    val controller = KeyboardController(
+      target = target,
+      predictionStore = EnginePredictionStore(engine),
+    )
+
+    val rows = KeyboardLayouts.buildAmharicRows(false, null, KeyboardMode.AMHARIC)
+    val sKey = rows.flatMap { it.combinedKeys }.first { it.id == "key_s" }
+    val lKey = rows.flatMap { it.combinedKeys }.first { it.id == "key_l" }
+    val mKey = rows.flatMap { it.combinedKeys }.first { it.id == "key_m" }
+    val sixthVowelKey = rows.flatMap { it.combinedKeys }.first { it.vowelSlot == VowelSlot.SIXTH }
+
+    controller.onKeyPressed(sKey)
+    controller.onKeyPressed(lKey)
+    controller.onKeyPressed(mKey)
+    controller.onKeyPressed(sixthVowelKey) // ሰለም
+    controller.onKeyPressed(
+      KeyboardKey(id = "space", primaryLabel = "አማርኛ", kind = KeyKind.SPACE),
+    )
+    assertEquals("ሰላም ", target.buffer.toString())
+    assertTrue(controller.uiState.value.lastAutoCorrection != null)
+
+    assertTrue(controller.undoLastAutoCorrection())
+    assertEquals("ሰለም", target.buffer.toString())
+    assertEquals("ሰለም", controller.uiState.value.currentWord)
+    assertTrue(controller.uiState.value.lastAutoCorrection == null)
+    assertFalse(controller.undoLastAutoCorrection())
+  }
+
+  @Test
+  fun standardKeyboardMetricsMatchClearKeySpacingAndHeight() {
+    val standardMetrics = ResponsiveKeyboardLayoutManager.computeMetrics(
+      availableWidthDp = 412f,
+      hasFoldingFeature = false,
+      detectedHingeWidthDp = 0f,
+      preferences = KeyboardPreferencesState(),
+    )
+    assertEquals(46f, standardMetrics.keyHeightDp.value, 0.01f)
+    assertEquals(7f, standardMetrics.keyHorizontalGapDp.value, 0.01f)
+    assertEquals(8f, standardMetrics.rowVerticalGapDp.value, 0.01f)
+    assertEquals(18f, standardMetrics.primaryTextSizeSp.value, 0.01f)
+
+    val wideMetrics = ResponsiveKeyboardLayoutManager.computeMetrics(
+      availableWidthDp = 820f,
+      hasFoldingFeature = true,
+      detectedHingeWidthDp = 32f,
+      preferences = KeyboardPreferencesState(),
+    )
+    assertEquals(8f, wideMetrics.keyHorizontalGapDp.value, 0.01f)
+    assertEquals(8f, wideMetrics.rowVerticalGapDp.value, 0.01f)
+
+    val narrowSplitMetrics = ResponsiveKeyboardLayoutManager.computeMetrics(
+      availableWidthDp = 412f,
+      hasFoldingFeature = false,
+      detectedHingeWidthDp = 0f,
+      preferences = KeyboardPreferencesState(splitPreference = SplitModePreference.ALWAYS_SPLIT),
+    )
+    assertEquals(5.5f, narrowSplitMetrics.keyHorizontalGapDp.value, 0.01f)
+  }
+
+  @Test
+  fun imeBottomInsetCalculatorPreventsOverlapAndDoublePadding() {
+    // Samsung One UI edge-to-edge: view reaches bottom, inset only reports gesture pill (45px)
+    val samsungEdgeToEdge = ImeBottomInsetCalculator.computeExtraBottomPaddingPx(
+      reportedInsetBottomPx = 45,
+      systemNavBarHeightPx = 144,
+      viewHeightPx = 960,
+      viewBottomOnScreenPx = 2340,
+      fullScreenHeightPx = 2340,
+      bottomBufferPx = 12,
+      minFallbackPaddingPx = 18,
+    )
+    assertEquals(156, samsungEdgeToEdge)
+
+    // Already shifted above 3-button nav bar: no double-padding even if stale inset reported
+    val alreadyShifted = ImeBottomInsetCalculator.computeExtraBottomPaddingPx(
+      reportedInsetBottomPx = 144,
+      systemNavBarHeightPx = 144,
+      viewHeightPx = 960,
+      viewBottomOnScreenPx = 2196,
+      fullScreenHeightPx = 2340,
+      bottomBufferPx = 12,
+      minFallbackPaddingPx = 18,
+    )
+    assertEquals(18, alreadyShifted)
+
+    // Partially cleared view (45px cleared, 144px required) adds only remaining 99px + 12px buffer
+    val partialClearance = ImeBottomInsetCalculator.computeExtraBottomPaddingPx(
+      reportedInsetBottomPx = 45,
+      systemNavBarHeightPx = 144,
+      viewHeightPx = 960,
+      viewBottomOnScreenPx = 2295,
+      fullScreenHeightPx = 2340,
+      bottomBufferPx = 12,
+      minFallbackPaddingPx = 18,
+    )
+    assertEquals(111, partialClearance)
+
+    // Normal reported inset exceeding dimen fallback
+    val tallerReportedInset = ImeBottomInsetCalculator.computeExtraBottomPaddingPx(
+      reportedInsetBottomPx = 168,
+      systemNavBarHeightPx = 144,
+      viewHeightPx = 960,
+      viewBottomOnScreenPx = 2340,
+      fullScreenHeightPx = 2340,
+      bottomBufferPx = 12,
+      minFallbackPaddingPx = 18,
+    )
+    assertEquals(180, tallerReportedInset)
+
+    // Initial layout pass before view height is known
+    val initialPass = ImeBottomInsetCalculator.computeExtraBottomPaddingPx(
+      reportedInsetBottomPx = 0,
+      systemNavBarHeightPx = 144,
+      viewHeightPx = 0,
+      viewBottomOnScreenPx = 0,
+      fullScreenHeightPx = 2340,
+      bottomBufferPx = 12,
+      minFallbackPaddingPx = 18,
+    )
+    assertEquals(156, initialPass)
+  }
+
+  @Test
+  fun speechRecognitionSupportNormalizesRmsAndHandlesGeezFallback() {
+    assertEquals(0f, SpeechRecognitionSupport.normalizeRmsDb(-5f), 0.001f)
+    assertEquals(1f, SpeechRecognitionSupport.normalizeRmsDb(15f), 0.001f)
+    assertEquals(0.5f, SpeechRecognitionSupport.normalizeRmsDb(4f), 0.001f)
+
+    assertTrue(
+      SpeechRecognitionSupport.shouldRetryWithFallback(
+        language = SpeechLanguageOption.GEEZ,
+        errorCode = SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+        alreadyUsedFallback = false,
+      ),
+    )
+    assertFalse(
+      SpeechRecognitionSupport.shouldRetryWithFallback(
+        language = SpeechLanguageOption.GEEZ,
+        errorCode = SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+        alreadyUsedFallback = true,
+      ),
+    )
+    assertFalse(
+      SpeechRecognitionSupport.shouldRetryWithFallback(
+        language = SpeechLanguageOption.AMHARIC,
+        errorCode = SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+        alreadyUsedFallback = false,
+      ),
+    )
+    assertEquals("am-ET", SpeechLanguageOption.GEEZ.fallbackLocaleTag)
+    assertTrue(
+      SpeechRecognitionSupport.formatErrorMessage(
+        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS,
+        SpeechLanguageOption.AMHARIC,
+      ).contains("permission", ignoreCase = true),
+    )
+  }
+
+  @Test
+  fun commitVoiceTextInsertsCleanlyAndLearnsDictatedAmharicWords() {
+    val target = FakeTextTarget()
+    val engine = WordPredictionEngine().apply { loadStarterDefaultsIfEmpty() }
+    val controller = KeyboardController(
+      target = target,
+      predictionStore = EnginePredictionStore(engine),
+    )
+
+    val rows = KeyboardLayouts.buildAmharicRows(false, null, KeyboardMode.AMHARIC)
+    val sKey = rows.flatMap { it.combinedKeys }.first { it.id == "key_s" }
+    controller.onKeyPressed(sKey)
+    assertTrue(controller.uiState.value.activeFamily != null)
+
+    controller.commitVoiceText("ሰላም ወዳጄ")
+    assertEquals("ሰ ሰላም ወዳጄ ", target.buffer.toString())
+    assertTrue(controller.uiState.value.activeFamily == null)
+    assertEquals("", controller.uiState.value.currentWord)
+    assertEquals("ወዳጄ", controller.uiState.value.previousWord)
+
+    // Verify dictated word was learned for future predictions
+    val predictions = engine.predict("ወዳ", null, WordPredictionEngine.LANG_AMHARIC)
+    assertTrue(predictions.first().word == "ወዳጄ" && predictions.first().isUserLearned)
+
+    // Blank transcript is ignored
+    controller.commitVoiceText("   ")
+    assertEquals("ሰ ሰላም ወዳጄ ", target.buffer.toString())
   }
 }
